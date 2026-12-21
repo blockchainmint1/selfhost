@@ -61,20 +61,56 @@ load for each coin, a swap quote returns, `/api/public/apk` downloads.
 
 ## Cutover
 
-1. Lower the DNS TTL for `mobile.honest.money` to 60 seconds a day ahead.
-2. Change `DOMAIN=` in `apps/hme-wallet/.env` to `mobile.honest.money`, run `bin/up hme-wallet`.
-3. Take the final data export from Lovable and load it with `bin/restore`.
-4. Point the DNS A record at the instance. Caddy gets the certificate on the first request.
-5. Check the site, the Android app and the extension.
-6. Re-point the Telegram webhook (run once, on the instance, with the token in your shell as `TOKEN`):
+Do the first three steps while `mobile.honest.money` still points at Lovable.
+
+1. Lower the DNS TTL for `mobile.honest.money` to 60 seconds, ideally a day ahead.
+   If the record is proxied through Cloudflare (orange cloud), set it to DNS only
+   (grey cloud) so the new server can get its own certificate.
+
+2. Copy the live site's newest Android release record. The migrations only
+   create older ones, and without this step phones are told an old version is
+   the latest.
+
+   ```bash
+   curl -fsS https://mobile.honest.money/api/public/latest-release -o /tmp/rel.json && docker cp /tmp/rel.json hme-wallet-db-1:/tmp/rel.json
+   ```
+
+   ```bash
+   cd ~/selfhost && docker compose --env-file apps/hme-wallet/.env -f stack/compose.yml exec -T db psql -U supabase_admin -d postgres -v ON_ERROR_STOP=1 < docs/sql/hme-wallet-copy-live-release.sql
+   ```
+
+   The newest version listed should match what the live site reports.
+
+3. If cards are in use, load the card data exported from Lovable with `bin/restore`.
+
+4. Switch the app to the real domain and rebuild (about a minute; the test
+   domain stops answering):
+
+   ```bash
+   sed -i 's/^DOMAIN=.*/DOMAIN=mobile.honest.money/' apps/hme-wallet/.env && bin/up hme-wallet
+   ```
+
+5. Point the DNS A record for `mobile.honest.money` at the instance.
+
+6. Once DNS has moved, make the proxy ask for its certificate straight away
+   instead of waiting for its next retry:
+
+   ```bash
+   docker compose -f edge/compose.yml restart caddy
+   ```
+
+7. Check from a browser with an existing wallet: it opens with the wallet
+   already there, balances load, and `/api/public/latest-release` shows the
+   newest version. Then check the Android app and the extension.
+
+8. When cards are set up: re-point the Telegram webhook (run once, with the bot
+   token in your shell as `TOKEN`):
 
    ```bash
    SECRET=$(printf 'telegram-webhook:%s' "$TOKEN" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
    curl -s "https://api.telegram.org/bot$TOKEN/setWebhook" -d "url=https://mobile.honest.money/api/public/telegram/webhook" -d "secret_token=$SECRET"
    ```
 
-7. Leave the Lovable project untouched as the fallback. Rolling back is pointing DNS back.
-
-The wallet is usable throughout apart from the DNS switch itself; card payments
-made on Lovable between the final export and the switch would be missing, so
-keep that gap short.
+Leave the Lovable project untouched as the fallback. Rolling back is pointing
+DNS back at Lovable; members' wallets live in their own browsers under this
+domain, so nothing is lost either way.
