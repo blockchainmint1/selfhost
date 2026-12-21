@@ -70,47 +70,7 @@ ENV
 # The app server's own secrets (wallet RPC logins, API keys, ...). One NAME=value per line.
 [ -e "$DIR/app.env" ] || : > "$DIR/app.env"
 
-SITE="$ROOT/edge/sites/$APP.caddy"
-{
-  echo "$DOMAIN {"
-  echo "	encode zstd gzip"
-  echo "	handle_path /auth/v1/* {"
-  echo "		reverse_proxy $APP-auth:9999"
-  echo "	}"
-  echo "	handle_path /rest/v1/* {"
-  echo "		reverse_proxy $APP-rest:3000"
-  echo "	}"
-  if [[ " ${PROFILES[*]:-} " == *" storage "* ]]; then
-    echo "	handle_path /storage/v1/* {"
-    echo "		reverse_proxy $APP-storage:5000"
-    echo "	}"
-  fi
-  if [[ " ${PROFILES[*]:-} " == *" realtime "* ]]; then
-    echo "	handle_path /realtime/v1/api/* {"
-    echo "		rewrite * /api{uri}"
-    echo "		reverse_proxy $APP-realtime:4000 {"
-    echo "			header_up Host realtime-dev.supabase-realtime"
-    echo "		}"
-    echo "	}"
-    echo "	handle_path /realtime/v1/* {"
-    echo "		rewrite * /socket{uri}"
-    echo "		reverse_proxy $APP-realtime:4000 {"
-    echo "			header_up Host realtime-dev.supabase-realtime"
-    echo "		}"
-    echo "	}"
-  fi
-  if [[ " ${PROFILES[*]:-} " == *" web "* ]]; then
-    echo "	handle {"
-    echo "		reverse_proxy $APP-web:3000"
-    echo "	}"
-  else
-    echo "	handle {"
-    echo "		respond \"$APP backend is running\" 200"
-    echo "	}"
-  fi
-  echo "	header -Server"
-  echo "}"
-} > "$SITE"
+write_site "$APP"
 
-echo "created $DIR/.env and $SITE"
+echo "created $DIR/.env and $ROOT/edge/sites/$APP.caddy"
 echo "next:  bin/up $APP"

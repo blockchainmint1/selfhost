@@ -19,10 +19,26 @@ Apps are kept separate on purpose: several of them define tables with the same
 names (`profiles`, `user_roles`, `api_keys`, `app_releases`), so they cannot share
 one database, and separate databases can be backed up and restored one at a time.
 
+## One repo, several servers
+
+Clone this repo on each instance and add only that instance's apps. A sensible split:
+
+| Instance | Apps | Size |
+|---|---|---|
+| wallets | hme-wallet, hme-vault, beekeeper-wallet, cryptopop-app, cannabiscoins, nectar-give-wallet | t3.large |
+| general | nectarpay-app, streamtxc, texitcoin-org, bevis, static sites | t3.large |
+| seeds | seed-cex only | t3.large to start |
+
+All x86 (Intel/AMD), Ubuntu 24.04. Idle, an app uses about 200 MB (450 MB with
+realtime); building an app's image on the box peaks around 1.5 to 2 GB, which is
+what the 8 GB allows for. Use an Elastic IP so the instance can be resized later
+without touching DNS.
+
+Per-app notes: [hme-wallet](docs/hme-wallet.md).
+
 ## 1. Prepare the instance (once)
 
-- Ubuntu 24.04, **t3.large (8 GB) or bigger** for all twelve apps; t3.medium is
-  enough for three or four. 60 GB+ gp3 disk.
+- Ubuntu 24.04, t3.large (8 GB), 60 GB+ gp3 disk.
 - Security group: inbound 80 and 443 from anywhere, 22 from your IP only.
   Nothing else: the databases are never exposed to the internet.
 - Give the instance an Elastic IP and point each app's domain (A record) at it.
@@ -100,6 +116,19 @@ docker compose --env-file apps/streamtxc/.env -f stack/compose.yml exec db \
   psql -U supabase_admin -d postgres -c "select jobname, command from cron.job"
 ```
 
+## Copy Lovable-hosted files
+
+Images, PDFs and other files uploaded in the Lovable editor are served by Lovable
+at `/__l5e/assets-v1/...` and are not in the git repo. Copy them while the app is
+still live there:
+
+```bash
+bin/fetch-assets seed-cex ~/src/seed-cex https://seeds.honest.money
+```
+
+They land in `assets/<app>/` (not in git, so include that folder in your own
+backups) and the proxy serves them at the same paths.
+
 ## 4. Run the app itself
 
 The apps are server-rendered (TanStack Start) and need a Node process, not just
@@ -165,3 +194,5 @@ Email sign-ups are auto-confirmed until SMTP is configured in the app's `.env`
 | `edge/` | Caddy proxy; `edge/sites/` is generated |
 | `web/Dockerfile` | builds an app's repo into a Node server image |
 | `apps/<app>/` | that app's secrets and data (not in git) |
+| `assets/<app>/` | files copied off Lovable (not in git) |
+| `docs/` | per-app move notes, and code patches not yet pushed to the app repos |

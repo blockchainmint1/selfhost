@@ -3,6 +3,7 @@
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
 
+write_site "$APP"
 docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
 dc "$APP" up -d --build --wait
 EDGE=(docker compose -f "$ROOT/edge/compose.yml")

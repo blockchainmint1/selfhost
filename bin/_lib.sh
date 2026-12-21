@@ -34,3 +34,57 @@ make_jwt() {
   sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -hmac "$secret" -binary | b64url)
   printf '%s.%s.%s' "$header" "$payload" "$sig"
 }
+
+# (Re)write the proxy rules for one app from its .env. Called by new-app and up.
+write_site() {
+  local APP="$1" DOMAIN PROFILES SITE
+  DOMAIN=$(grep -E '^DOMAIN=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
+  PROFILES=$(grep -E '^COMPOSE_PROFILES=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
+  SITE="$ROOT/edge/sites/$APP.caddy"
+  {
+    echo "$DOMAIN {"
+    echo "	encode zstd gzip"
+    echo "	handle_path /auth/v1/* {"
+    echo "		reverse_proxy $APP-auth:9999"
+    echo "	}"
+    echo "	handle_path /rest/v1/* {"
+    echo "		reverse_proxy $APP-rest:3000"
+    echo "	}"
+    if [[ " $PROFILES " == *" storage "* ]]; then
+      echo "	handle_path /storage/v1/* {"
+      echo "		reverse_proxy $APP-storage:5000"
+      echo "	}"
+    fi
+    if [[ " $PROFILES " == *" realtime "* ]]; then
+      echo "	handle_path /realtime/v1/api/* {"
+      echo "		rewrite * /api{uri}"
+      echo "		reverse_proxy $APP-realtime:4000 {"
+      echo "			header_up Host realtime-dev.supabase-realtime"
+      echo "		}"
+      echo "	}"
+      echo "	handle_path /realtime/v1/* {"
+      echo "		rewrite * /socket{uri}"
+      echo "		reverse_proxy $APP-realtime:4000 {"
+      echo "			header_up Host realtime-dev.supabase-realtime"
+      echo "		}"
+      echo "	}"
+    fi
+    # files copied off Lovable by bin/fetch-assets
+    echo "	handle /__l5e/* {"
+    echo "		root * /srv/assets/$APP"
+    echo "		header Cache-Control \"public, max-age=31536000, immutable\""
+    echo "		file_server"
+    echo "	}"
+    if [[ " $PROFILES " == *" web "* ]]; then
+      echo "	handle {"
+      echo "		reverse_proxy $APP-web:3000"
+      echo "	}"
+    else
+      echo "	handle {"
+      echo "		respond \"$APP backend is running\" 200"
+      echo "	}"
+    fi
+    echo "	header -Server"
+    echo "}"
+  } > "$SITE"
+}

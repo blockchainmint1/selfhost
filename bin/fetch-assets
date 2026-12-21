@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Copy the files Lovable hosts for an app (images, PDFs, videos uploaded in the
+# Lovable editor) off Lovable, so they keep working after the move.
+#
+#   bin/fetch-assets <app> <path-to-app-checkout> <live-site-url>
+#   bin/fetch-assets hme-wallet ~/src/hme-wallet https://mobile.honest.money
+#
+# Lovable serves these at /__l5e/assets-v1/... on the app's own domain; they are
+# not in the git repo. Files land in assets/<app>/ and the proxy serves them at
+# the same paths. Safe to re-run: files already downloaded are skipped.
+# Run it while the app is still live on Lovable.
+source "$(dirname "$0")/_lib.sh"
+APP="${1:-}"; [[ "$APP" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "usage: bin/fetch-assets <app> <checkout> <live-site-url>"
+SRC="${2:-}"; [ -d "$SRC" ] || die "no such checkout '$SRC'"
+ORIGIN="${3:-}"; [[ "$ORIGIN" =~ ^https://[A-Za-z0-9.-]+$ ]] || die "live site url must look like https://example.com"
+
+OUT="$ROOT/assets/$APP"; mkdir -p "$OUT"
+paths=$(grep -rhoE '/__l5e/assets-v1/[A-Za-z0-9._%/-]+' "$SRC" \
+          --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.output --exclude-dir=dist 2>/dev/null | sort -u)
+[ -n "$paths" ] || { echo "no Lovable-hosted assets referenced in $SRC"; exit 0; }
+
+ok=0; have=0; failed=0
+while IFS= read -r p; do
+  case "$p" in *..*) continue ;; esac
+  dest="$OUT$p"
+  if [ -s "$dest" ]; then have=$((have + 1)); continue; fi
+  mkdir -p "$(dirname "$dest")"
+  if curl -fsSL --max-time 300 -o "$dest.part" "$ORIGIN$p" && [ -s "$dest.part" ]; then
+    mv "$dest.part" "$dest"; ok=$((ok + 1))
+  else
+    rm -f "$dest.part"; echo "FAILED  $p" >&2; failed=$((failed + 1))
+  fi
+done <<< "$paths"
+
+echo "assets for $APP: $ok downloaded, $have already here, $failed failed ($(du -sh "$OUT" | cut -f1) in $OUT)"
+[ "$failed" -eq 0 ]
