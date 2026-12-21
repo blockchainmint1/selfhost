@@ -138,8 +138,10 @@ static files. `--web` builds the app's repo for Node and runs it next to its bac
 bin/new-app beekeeper-wallet wallet.example.com --web ~/src/beekeeper-wallet
 ```
 
-Put the app's own server secrets (RPC logins, API keys, wallet keys) in
-`apps/<app>/app.env`, one `NAME=value` per line. The Supabase URL and keys are
+Enter the app's own server secrets (RPC logins, API keys, wallet keys) one at a
+time with `bin/secret <app> NAME`. It prompts with hidden input, like a password
+field, and stores the value in `apps/<app>/app.env`, readable only by you.
+`bin/secret <app>` lists the names that are set. The Supabase URL and keys are
 filled in automatically. Lovable does not let you read secrets back out, so
 these have to come from your own records.
 
