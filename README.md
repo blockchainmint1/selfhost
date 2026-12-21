@@ -141,7 +141,32 @@ bin/new-app beekeeper-wallet wallet.example.com --web ~/src/beekeeper-wallet
 Enter the app's own server secrets (RPC logins, API keys, wallet keys) one at a
 time with `bin/secret <app> NAME`. It prompts with hidden input, like a password
 field, and stores the value in `apps/<app>/app.env`, readable only by you.
-`bin/secret <app>` lists the names that are set. The Supabase URL and keys are
+`bin/secret <app>` lists the names that are set.
+
+The list of names comes from the app's own code, so there is no template to keep
+up to date. See what an app needs and what is already set, then fill in the rest:
+
+```bash
+bin/secret hme-wallet --scan ~/src/hme-wallet
+```
+
+```bash
+bin/secret hme-wallet --fill ~/src/hme-wallet
+```
+
+Some names are alternatives for the same thing (`TXC_RPC_PASS` / `TXC_RPC_PASSWORD`);
+set one and skip the other.
+
+Secrets that many apps use (provider API keys, coin node logins) can be entered
+once per server with `--shared` in place of the app name:
+
+```bash
+bin/secret --shared ALCHEMY_KEY
+```
+
+Every app on that server receives them; an app's own value wins on a clash.
+Keep anything that controls funds or unlocks stored data (`CARD_KEY_ENC`, wallet
+seeds, signing keys) per app, never shared. The Supabase URL and keys are
 filled in automatically. Lovable does not let you read secrets back out, so
 these have to come from your own records.
 

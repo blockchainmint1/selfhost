@@ -6,6 +6,7 @@ die() { echo "error: $*" >&2; exit 1; }
 
 app_dir() { echo "$ROOT/apps/$1"; }
 
+# "shared" is not an app: it names the secrets every app on this server receives.
 require_app() {
   [[ "${1:-}" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "app name must be lowercase letters, digits and dashes"
   [ -f "$(app_dir "$1")/.env" ] || die "no such app '$1' (run bin/new-app first)"
@@ -14,6 +15,8 @@ require_app() {
 # docker compose for one app's stack
 dc() {
   local app="$1"; shift
+  [ -e "$ROOT/shared.env" ] || { ( umask 077; : > "$ROOT/shared.env" ); }
+  export SHARED_ENV="$ROOT/shared.env"
   docker compose --env-file "$(app_dir "$app")/.env" -f "$ROOT/stack/compose.yml" "$@"
 }
 

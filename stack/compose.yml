@@ -181,6 +181,8 @@ services:
         VITE_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
         VITE_SUPABASE_PROJECT_ID: ${APP}
     env_file:
+      # server-wide secrets first, then the app's own, which win on a clash
+      - ${SHARED_ENV}
       - ${APP_DIR}/app.env
     environment:
       SUPABASE_URL: https://${DOMAIN}

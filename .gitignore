@@ -3,3 +3,4 @@ apps/*/
 edge/sites/*.caddy
 backups/
 assets/*/
+shared.env
