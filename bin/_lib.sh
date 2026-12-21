@@ -17,6 +17,10 @@ dc() {
   local app="$1"; shift
   [ -e "$ROOT/shared.env" ] || { ( umask 077; : > "$ROOT/shared.env" ); }
   export SHARED_ENV="$ROOT/shared.env"
+  # other spellings of the secrets that are set (see stack/aliases.conf)
+  export ALIASES_ENV="$(app_dir "$app")/.aliases.env"
+  ( umask 077; python3 -I "$ROOT/bin/_aliases.py" "$ROOT/stack/aliases.conf" \
+      "$SHARED_ENV" "$(app_dir "$app")/app.env" > "$ALIASES_ENV" )
   docker compose --env-file "$(app_dir "$app")/.env" -f "$ROOT/stack/compose.yml" "$@"
 }
 

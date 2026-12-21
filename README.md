@@ -154,8 +154,10 @@ bin/secret hme-wallet --scan ~/src/hme-wallet
 bin/secret hme-wallet --fill ~/src/hme-wallet
 ```
 
-Some names are alternatives for the same thing (`TXC_RPC_PASS` / `TXC_RPC_PASSWORD`);
-set one and skip the other.
+Apps spell some names differently (`TXC_RPC_PASS` / `TXC_RPC_PASSWORD`, `CMC_API` /
+`CMC_API_KEY`). `stack/aliases.conf` lists the names that mean the same thing: set
+any one and every app receives it under all of them. `--scan` shows these as
+`set (via NAME)`.
 
 Secrets that many apps use (provider API keys, coin node logins) can be entered
 once per server with `--shared` in place of the app name:
