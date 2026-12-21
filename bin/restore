@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Load a database dump into an app's database.
+#
+#   bin/restore <app> <file>
+#
+# <file> is either a bin/backup .dump file, or a plain .sql dump exported from
+# Lovable Cloud / Supabase (pg_dump). Existing rows with the same keys make it stop,
+# so restore into a fresh app (or one where only bin/migrate has been run, with --data-only dumps).
+source "$(dirname "$0")/_lib.sh"
+APP="${1:-}"; require_app "$APP"
+FILE="${2:-}"; [ -f "$FILE" ] || die "usage: bin/restore <app> <file>"
+
+case "$FILE" in
+  *.dump) dc "$APP" exec -T db pg_restore -U supabase_admin -d postgres --clean --if-exists < "$FILE" ;;
+  *.sql)  db_psql "$APP" -q --single-transaction < "$FILE" ;;
+  *.sql.gz) gunzip -c "$FILE" | db_psql "$APP" -q --single-transaction ;;
+  *) die "expected a .dump, .sql or .sql.gz file" ;;
+esac
+db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
+echo "restored $FILE into $APP"

@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Create the config for one app's backend: fresh secrets, API keys and proxy rules.
+#
+#   bin/new-app <app> <domain> [--storage] [--realtime] [--web <path-to-app-checkout>]
+#
+# Then: bin/up <app>
+source "$(dirname "$0")/_lib.sh"
+
+[ $# -ge 2 ] || die "usage: bin/new-app <app> <domain> [--storage] [--realtime] [--web <checkout>]"
+APP="$1"; DOMAIN="$2"; shift 2
+[[ "$APP" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "app name must be lowercase letters, digits and dashes"
+DIR="$(app_dir "$APP")"
+[ -e "$DIR/.env" ] && die "$DIR/.env already exists; refusing to overwrite its secrets"
+
+PROFILES=(); APP_SRC=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --storage)  PROFILES+=(storage) ;;
+    --realtime) PROFILES+=(realtime) ;;
+    --web)      PROFILES+=(web); APP_SRC="$(cd "$2" && pwd)"; shift ;;
+    *) die "unknown option $1" ;;
+  esac
+  shift
+done
+
+mkdir -p "$DIR"; chmod 700 "$DIR"
+JWT_SECRET=$(openssl rand -hex 32)
+umask 077
+cat > "$DIR/.env" <<ENV
+# Backend config for "$APP". Contains secrets: keep this file off git and back it up somewhere safe.
+APP=$APP
+DOMAIN=$DOMAIN
+APP_DIR=$DIR
+STACK_DIR=$ROOT/stack
+APP_SRC=${APP_SRC:-$DIR}
+COMPOSE_PROFILES=$(IFS=,; echo "${PROFILES[*]:-}")
+
+POSTGRES_PASSWORD=$(openssl rand -hex 24)
+JWT_SECRET=$JWT_SECRET
+JWT_EXPIRY=3600
+ANON_KEY=$(make_jwt anon "$JWT_SECRET")
+SERVICE_ROLE_KEY=$(make_jwt service_role "$JWT_SECRET")
+SECRET_KEY_BASE=$(openssl rand -hex 32)
+REALTIME_DB_ENC_KEY=$(openssl rand -hex 8)
+
+# Schemas the REST API exposes
+PGRST_DB_SCHEMAS=public,storage,graphql_public
+
+# Sign-up behaviour
+DISABLE_SIGNUP=false
+ENABLE_ANONYMOUS_USERS=false
+# true = no confirmation email is sent. Set to false once SMTP below is filled in.
+ENABLE_EMAIL_AUTOCONFIRM=true
+ADDITIONAL_REDIRECT_URLS=
+
+# Outgoing auth email (confirmations, password resets). Amazon SES SMTP works here.
+SMTP_ADMIN_EMAIL=noreply@$DOMAIN
+SMTP_HOST=
+SMTP_PORT=587
+SMTP_USER=
+SMTP_PASS=
+SMTP_SENDER_NAME=$APP
+
+# Google sign-in (needs your own Google OAuth client)
+GOOGLE_ENABLED=false
+GOOGLE_CLIENT_ID=
+GOOGLE_SECRET=
+ENV
+
+# The app server's own secrets (wallet RPC logins, API keys, ...). One NAME=value per line.
+[ -e "$DIR/app.env" ] || : > "$DIR/app.env"
+
+SITE="$ROOT/edge/sites/$APP.caddy"
+{
+  echo "$DOMAIN {"
+  echo "	encode zstd gzip"
+  echo "	handle_path /auth/v1/* {"
+  echo "		reverse_proxy $APP-auth:9999"
+  echo "	}"
+  echo "	handle_path /rest/v1/* {"
+  echo "		reverse_proxy $APP-rest:3000"
+  echo "	}"
+  if [[ " ${PROFILES[*]:-} " == *" storage "* ]]; then
+    echo "	handle_path /storage/v1/* {"
+    echo "		reverse_proxy $APP-storage:5000"
+    echo "	}"
+  fi
+  if [[ " ${PROFILES[*]:-} " == *" realtime "* ]]; then
+    echo "	handle_path /realtime/v1/api/* {"
+    echo "		rewrite * /api{uri}"
+    echo "		reverse_proxy $APP-realtime:4000 {"
+    echo "			header_up Host realtime-dev.supabase-realtime"
+    echo "		}"
+    echo "	}"
+    echo "	handle_path /realtime/v1/* {"
+    echo "		rewrite * /socket{uri}"
+    echo "		reverse_proxy $APP-realtime:4000 {"
+    echo "			header_up Host realtime-dev.supabase-realtime"
+    echo "		}"
+    echo "	}"
+  fi
+  if [[ " ${PROFILES[*]:-} " == *" web "* ]]; then
+    echo "	handle {"
+    echo "		reverse_proxy $APP-web:3000"
+    echo "	}"
+  else
+    echo "	handle {"
+    echo "		respond \"$APP backend is running\" 200"
+    echo "	}"
+  fi
+  echo "	header -Server"
+  echo "}"
+} > "$SITE"
+
+echo "created $DIR/.env and $SITE"
+echo "next:  bin/up $APP"

@@ -1,0 +1,4 @@
+# Per-app secrets, data and generated proxy config never go in git.
+apps/*/
+edge/sites/*.caddy
+backups/

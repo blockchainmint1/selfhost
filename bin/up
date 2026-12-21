@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Start (or update) the proxy and one app's backend.   bin/up <app>
+source "$(dirname "$0")/_lib.sh"
+APP="${1:-}"; require_app "$APP"
+
+docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
+dc "$APP" up -d --build --wait
+EDGE=(docker compose -f "$ROOT/edge/compose.yml")
+"${EDGE[@]}" up -d
+sleep 2
+# check the routes before applying them, so a typo cannot take the other apps down
+"${EDGE[@]}" exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 \
+  || { "${EDGE[@]}" logs --tail 5 caddy >&2; die "proxy config is invalid (see above); other apps keep their old routes"; }
+"${EDGE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1
+dc "$APP" ps

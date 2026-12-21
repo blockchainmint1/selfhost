@@ -1,0 +1,22 @@
+# The one public entry point for the whole box: TLS + routing for every app.
+name: edge
+services:
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./sites:/etc/caddy/sites:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+volumes:
+  caddy_data:
+  caddy_config:
+networks:
+  edge:
+    external: true
