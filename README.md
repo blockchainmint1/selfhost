@@ -83,14 +83,14 @@ bin/restore seed-cex ~/exports/seed-cex.sql
 bin/migrate seed-cex ~/src/seed-cex
 ```
 
-Tested against a fresh backend, the repo migrations rebuild the full schema for
-`seed-cex`, `hme-wallet`, `hme-mobile` and `beekeeper-wallet`. They **stop partway**
-for `nectarpay-app`, `texitcoin-org`, `bevis`, `cryptopop-app` and `streamtxc`,
-because those migrations rely on things that only existed in the live Lovable
-database (an email queue function created outside the migrations, an existing
-admin user, existing scheduled jobs). `cannabiscoins`, `nectar-give-wallet` and
-`hme-vault` have no migration files at all. For those eight, a Lovable export is
-needed, or the gaps have to be filled in by hand.
+Lovable projects keep migrations in two folders: `supabase/migrations` (older)
+and `drizzle/migrations` (newer). `bin/migrate` applies both, in order, and
+remembers what it has applied, so it is safe to re-run after pulling new commits.
+
+Verified so far: `seed-cex` (298 files) rebuilds all 176 tables and 182 functions
+the app expects, and the app runs against the result. Things that were created
+outside the migration files do not come across and must be re-created: storage
+buckets, scheduled jobs, and the app's secrets.
 
 After loading, check for scheduled jobs that still call `*.lovable.app` URLs and
 re-point them at the new domain:

@@ -1,10 +1,14 @@
 #!/usr/bin/env bash
-# Apply an app repo's supabase/migrations to its database, in order, each file once.
+# Build an app's database schema from its repo, each file once, in order:
+#   1. supabase/migrations/*.sql   (Lovable's older migration folder)
+#   2. drizzle/migrations/*.sql    (Lovable's newer one, in journal order)
 #
 #   bin/migrate <app> <path-to-app-checkout>
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
-SRC="${2:-}"; [ -d "$SRC/supabase/migrations" ] || die "no supabase/migrations folder in '$SRC'"
+SRC="${2:-}"
+[ -d "$SRC/supabase/migrations" ] || [ -d "$SRC/drizzle/migrations" ] \
+  || die "no supabase/migrations or drizzle/migrations folder in '$SRC'"
 
 db_psql "$APP" -q <<'SQL'
 set client_min_messages = warning;
@@ -14,19 +18,44 @@ create table if not exists supabase_migrations.schema_migrations (
 SQL
 
 applied=0; skipped=0
-for f in "$SRC"/supabase/migrations/*.sql; do
-  [ -e "$f" ] || break
-  base="$(basename "$f" .sql)"; version="${base%%_*}"
+
+# apply_file <path> <version-key> <name>
+apply_file() {
+  local f="$1" version="$2" name="$3"
   if [ "$(db_psql "$APP" -Atc "select 1 from supabase_migrations.schema_migrations where version='$version'")" = "1" ]; then
-    skipped=$((skipped + 1)); continue
+    skipped=$((skipped + 1)); return 0
   fi
-  echo "applying $base"
-  # Run as "postgres", the role migrations run as on hosted Supabase, in one transaction per file.
-  { echo "set role postgres;"; cat "$f"; echo; \
-    echo "reset role; insert into supabase_migrations.schema_migrations(version,name) values ('$version','${base#*_}');"; } \
+  echo "applying $name"
+  # Run as "postgres", the role migrations run as on hosted Supabase, one transaction per file.
+  { echo "set client_min_messages = warning; set role postgres;"; cat "$f"; echo; \
+    echo "reset role; insert into supabase_migrations.schema_migrations(version,name) values ('$version','$name');"; } \
     | db_psql "$APP" -q --single-transaction >/dev/null \
-    || die "migration $base failed; nothing from that file was kept. Fix it and re-run."
+    || die "migration $name failed; nothing from that file was kept. Fix it and re-run."
   applied=$((applied + 1))
-done
+}
+
+if [ -d "$SRC/supabase/migrations" ]; then
+  for f in "$SRC"/supabase/migrations/*.sql; do
+    [ -e "$f" ] || break
+    base="$(basename "$f" .sql)"
+    apply_file "$f" "${base%%_*}" "${base#*_}"
+  done
+fi
+
+if [ -d "$SRC/drizzle/migrations" ]; then
+  journal="$SRC/drizzle/migrations/meta/_journal.json"
+  if [ -f "$journal" ]; then
+    tags=$(python3 -I -c 'import json,sys
+for e in sorted(json.load(open(sys.argv[1]))["entries"], key=lambda e: e["idx"]): print(e["tag"])' "$journal")
+  else
+    tags=$(cd "$SRC/drizzle/migrations" && ls *.sql 2>/dev/null | sed 's/\.sql$//' | sort)
+  fi
+  for tag in $tags; do
+    f="$SRC/drizzle/migrations/$tag.sql"
+    [ -f "$f" ] || die "journal lists $tag but $f is missing"
+    apply_file "$f" "drizzle:$tag" "$tag"
+  done
+fi
+
 db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
 echo "done: $applied applied, $skipped already in place"
