@@ -1,0 +1,58 @@
+From 37f9806dca41e9d182b0e6c487223f80e6b9a1d3 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Tue, 22 Dec 2026 16:11:32 +0000
+Subject: [PATCH] Keep browser stand-ins for Node built-ins out of the server
+ bundle
+
+The node polyfills plugin replaced the real process object in the server
+build, so a Node server crashed on start. Limit it to the browser bundle,
+which is byte-for-byte unchanged.
+
+Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01D1uHeA3izcfeEQ5dA5X5Z2
+---
+ vite.config.ts | 28 +++++++++++++++++++---------
+ 1 file changed, 19 insertions(+), 9 deletions(-)
+
+diff --git a/vite.config.ts b/vite.config.ts
+index 920f2a3..3110dfc 100644
+--- a/vite.config.ts
++++ b/vite.config.ts
+@@ -58,15 +58,25 @@ export default defineConfig({
+   vite: {
+     plugins: [
+       forceBrowserNodePolyfills(),
+-      nodePolyfills({
+-        include: ["buffer", "events", "process"],
+-        globals: {
+-          Buffer: true,
+-          global: true,
+-          process: true,
+-        },
+-        protocolImports: true,
+-      }),
++      // Browser stand-ins for Node built-ins belong in the browser bundle only.
++      // In the server bundle they would replace the real `process` and stop a
++      // Node server from starting.
++      ...[
++        nodePolyfills({
++          include: ["buffer", "events", "process"],
++          globals: {
++            Buffer: true,
++            global: true,
++            process: true,
++          },
++          protocolImports: true,
++        }),
++      ]
++        .flat()
++        .map((plugin) => ({
++          ...plugin,
++          applyToEnvironment: (environment: { name: string }) => environment.name === "client",
++        })),
+     ],
+     define: {
+       "process.env": "{}",
+-- 
+2.43.0
+
