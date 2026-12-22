@@ -44,7 +44,7 @@ make_jwt() {
 
 # (Re)write the proxy rules for one app from its .env. Called by new-app and up.
 write_site() {
-  local APP="$1" DOMAIN PROFILES SITE
+  local APP="$1" DOMAIN PROFILES SITE REDIRECTS d
   DOMAIN=$(grep -E '^DOMAIN=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
   PROFILES=$(grep -E '^COMPOSE_PROFILES=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
   SITE="$ROOT/edge/sites/$APP.caddy"
@@ -93,5 +93,13 @@ write_site() {
     fi
     echo "	header -Server"
     echo "}"
+    # other domains that should send visitors to the main one (REDIRECT_DOMAINS in the app's .env)
+    REDIRECTS=$(grep -E '^REDIRECT_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
+    for d in $REDIRECTS; do
+      [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in REDIRECT_DOMAINS"
+      echo "$d {"
+      echo "	redir https://$DOMAIN{uri} permanent"
+      echo "}"
+    done
   } > "$SITE"
 }

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Remove an app from this server: its containers, its database and its settings.
+# Nothing else is touched. There is no undo, so take a backup first if the data matters.
+#
+#   bin/rm-app <app>
+source "$(dirname "$0")/_lib.sh"
+APP="${1:-}"; require_app "$APP"
+echo "This deletes the database, files and secrets of '$APP' on this server."
+read -r -p "Type the app name to confirm: " answer
+[ "$answer" = "$APP" ] || die "not confirmed; nothing was removed"
+dc "$APP" --profile web --profile storage --profile realtime down -v --remove-orphans
+rm -rf "$(app_dir "$APP")" "$ROOT/edge/sites/$APP.caddy"
+docker compose -f "$ROOT/edge/compose.yml" exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || true
+echo "removed $APP"

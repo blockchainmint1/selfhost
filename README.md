@@ -235,3 +235,12 @@ Email sign-ups are auto-confirmed until SMTP is configured in the app's `.env`
 | `apps/<app>/` | that app's secrets and data (not in git) |
 | `assets/<app>/` | files copied off Lovable (not in git) |
 | `docs/` | per-app move notes, and code patches not yet pushed to the app repos |
+
+## Extra domains and removing an app
+
+To send other domains to an app's main domain, point their DNS at this server,
+list them in `apps/<app>/.env` as `REDIRECT_DOMAINS=one.com www.one.com two.com`
+and run `bin/up <app>`. Certificates for them are issued automatically.
+
+`bin/rm-app <app>` removes an app's containers, database and settings from the
+server after asking you to type its name. There is no undo.
