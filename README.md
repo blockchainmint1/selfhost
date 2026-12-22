@@ -307,3 +307,26 @@ attention.
 Still shared and not covered by the above: the proxy (one Caddy for every
 domain), the disk, and the instance itself. Building an app (`bin/up`) is not
 memory-limited either.
+
+## Timed jobs
+
+Lovable called some of an app's addresses on a timer (sync jobs, reminders,
+billing ticks). `bin/job` does the same from this server's own timetable.
+
+```bash
+bin/job <app> add '*/10 * * * *' /api/public/jobs/pinata-sync   # every 10 minutes
+bin/job <app> run /api/public/jobs/pinata-sync                  # once, now, and show the answer
+bin/job <app> list                                              # jobs and their last runs
+bin/job <app> rm /api/public/jobs/pinata-sync
+```
+
+The call is made from inside the app's container to itself, with the credential
+the app expects. By default that is Lovable's own convention, `Authorization:
+Bearer` with the app's `LOVABLE_CRON_SECRET`; a random one is created for the
+app if it has none (run `bin/up <app>` afterwards so the app picks it up). For an
+app that checks something else: `--auth header:x-admin-token:SOME_SECRET_NAME`
+or `--auth none`. Results go to `apps/<app>/jobs.log`.
+
+Jobs that Lovable kept inside the database (`pg_cron` calling a web address) are
+not moved by this: they are listed in the app's migration files and need adding
+here by hand.

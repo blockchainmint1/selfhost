@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Timed jobs: call one of an app's own addresses on a schedule, the way Lovable did.
+#
+#   bin/job <app> add '<schedule>' <path> [--auth KIND]   schedule a call (and store it)
+#   bin/job <app> list                                    show the app's jobs
+#   bin/job <app> rm <path>                               stop one
+#   bin/job <app> run <path>                              call it once, now, and show the answer
+#   bin/job --install                                     rewrite this server's timetable from every app's jobs
+#
+# <schedule> is the usual five cron fields, e.g. '*/10 * * * *' (every 10 minutes).
+# <path> is the address inside the app, e.g. /api/public/jobs/pinata-sync
+#
+# --auth says how the app expects the caller to prove itself. The secret is read
+# inside the app's own container, so it never appears on this machine's command line:
+#   bearer:NAME          "Authorization: Bearer <value of NAME>"   (default: bearer:LOVABLE_CRON_SECRET)
+#   header:HEADER:NAME   "<HEADER>: <value of NAME>"
+#   none                 no credential
+# If the named secret is not set yet, a random one is created for the app.
+source "$(dirname "$0")/_lib.sh"
+
+MARK_BEGIN="# >>> selfhost jobs (managed by bin/job, do not edit) >>>"
+MARK_END="# <<< selfhost jobs <<<"
+
+install_timetable() {
+  local tmp; tmp=$(mktemp)
+  { crontab -l 2>/dev/null || true; } | awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b{skip=1} !skip{print} $0==e{skip=0}' > "$tmp"
+  {
+    echo "$MARK_BEGIN"
+    for f in "$ROOT"/apps/*/jobs; do
+      [ -f "$f" ] || continue
+      local app; app=$(basename "$(dirname "$f")")
+      while IFS=$'\t' read -r sched path auth; do
+        [ -n "$sched" ] || continue
+        echo "$sched $ROOT/bin/job $app run $path >/dev/null 2>&1"
+      done < "$f"
+    done
+    echo "$MARK_END"
+  } >> "$tmp"
+  crontab "$tmp"; rm -f "$tmp"
+}
+
+if [ "${1:-}" = "--install" ]; then install_timetable; echo "timetable written"; exit 0; fi
+
+APP="${1:-}"; CMD="${2:-}"; require_app "$APP"
+DIR="$(app_dir "$APP")"; JOBS="$DIR/jobs"; LOG="$DIR/jobs.log"
+touch "$JOBS"
+
+valid_path() { [[ "$1" =~ ^/[A-Za-z0-9._~/-]*$ ]] || die "path must start with / and contain only letters, digits and . _ ~ / -"; }
+
+case "$CMD" in
+  add)
+    SCHED="${3:-}"; JPATH="${4:-}"; AUTH="bearer:LOVABLE_CRON_SECRET"
+    [ "${5:-}" = "--auth" ] && AUTH="${6:-}"
+    [[ "$SCHED" =~ ^[0-9*/,-]+(\ [0-9*/,-]+){4}$ ]] || die "schedule must be five cron fields, e.g. '*/10 * * * *'"
+    valid_path "$JPATH"
+    [[ "$AUTH" =~ ^(none|bearer:[A-Z][A-Z0-9_]*|header:[A-Za-z][A-Za-z0-9-]*:[A-Z][A-Z0-9_]*)$ ]] || die "bad --auth (see the top of bin/job)"
+    # make sure the secret the app will check exists
+    if [ "$AUTH" != none ]; then
+      NAME="${AUTH##*:}"
+      if ! grep -qsE "^$NAME=" "$DIR/app.env" "$ROOT/shared.env"; then
+        ( umask 077; echo "$NAME=$(openssl rand -hex 32)" >> "$DIR/app.env" )
+        echo "created $NAME for $APP - run: bin/up $APP   (so the app picks it up)"
+      fi
+    fi
+    grep -vF "	$JPATH	" "$JOBS" > "$JOBS.new" || true
+    printf '%s\t%s\t%s\n' "$SCHED" "$JPATH" "$AUTH" >> "$JOBS.new"; mv "$JOBS.new" "$JOBS"
+    install_timetable
+    echo "scheduled: $SCHED  $JPATH"
+    ;;
+  rm)
+    JPATH="${3:-}"; valid_path "$JPATH"
+    grep -vF "	$JPATH	" "$JOBS" > "$JOBS.new" || true; mv "$JOBS.new" "$JOBS"
+    install_timetable; echo "removed: $JPATH"
+    ;;
+  list)
+    [ -s "$JOBS" ] || { echo "no jobs for $APP"; exit 0; }
+    awk -F'\t' '{ printf "%-18s %-44s %s\n", $1, $2, $3 }' "$JOBS"
+    [ -f "$LOG" ] && { echo; echo "last runs:"; tail -n 5 "$LOG"; }
+    ;;
+  run)
+    JPATH="${3:-}"; valid_path "$JPATH"
+    AUTH=$(awk -F'\t' -v p="$JPATH" '$2==p { print $3 }' "$JOBS" | tail -1)
+    AUTH="${AUTH:-bearer:LOVABLE_CRON_SECRET}"
+    DOMAIN=$(grep -E '^DOMAIN=' "$DIR/.env" | cut -d= -f2-)
+    # The call is made from inside the app's container to itself. The forwarded
+    # headers make the app see its public https address, as it does behind the proxy.
+    OUT=$(docker exec -i -e JOB_PATH="$JPATH" -e JOB_AUTH="$AUTH" -e JOB_DOMAIN="$DOMAIN" "$APP-web-1" node -e '
+      const [kind, a, b] = process.env.JOB_AUTH.split(":");
+      const headers = { "x-forwarded-proto": "https", "x-forwarded-host": process.env.JOB_DOMAIN, "content-type": "application/json" };
+      if (kind === "bearer") headers.authorization = "Bearer " + (process.env[a] ?? "");
+      if (kind === "header") headers[a] = process.env[b] ?? "";
+      fetch("http://127.0.0.1:" + (process.env.PORT || 3000) + process.env.JOB_PATH, { method: "POST", headers, body: "{}", signal: AbortSignal.timeout(280000) })
+        .then(async (r) => { console.log(r.status + " " + (await r.text()).replace(/\s+/g, " ").slice(0, 300)); })
+        .catch((e) => { console.log("failed " + e.message); });
+    ' 2>&1) || OUT="failed: could not reach the app container ($OUT)"
+    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) $JPATH -> $OUT" >> "$LOG"
+    tail -n 500 "$LOG" > "$LOG.new" && mv "$LOG.new" "$LOG"
+    echo "$OUT"
+    case "$OUT" in 2*) exit 0 ;; *) exit 1 ;; esac
+    ;;
+  *) die "usage: bin/job <app> add '<schedule>' <path> [--auth KIND] | list | rm <path> | run <path>" ;;
+esac
