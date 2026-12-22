@@ -10,7 +10,8 @@
 #   bin/restore <app> <file> --data
 #
 # loads only the rows of the app's own tables from a Lovable "Export database"
-# file (any file name), after bin/migrate has created the structure.
+# file (any file name), after bin/migrate has created the structure. Members'
+# sign-in accounts come across too, if the app has none yet.
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
 FILE="${2:-}"; [ -f "$FILE" ] || die "usage: bin/restore <app> <file>"
@@ -18,21 +19,31 @@ FILE="${2:-}"; [ -f "$FILE" ] || die "usage: bin/restore <app> <file>"
 if [ "${3:-}" = "--data" ]; then
   # Rows only, for the app's own tables (the public schema), into a database whose
   # structure bin/migrate has already created. This is the mode for a Lovable
-  # "Export database" file: sign-in accounts and platform tables are left alone.
+  # "Export database" file: members' sign-in accounts and the app's rows, nothing else.
   TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
   if [ "$(head -c2 "$FILE" | od -An -tx1 | tr -d ' ')" = "1f8b" ]; then gunzip -c "$FILE" > "$TMP/f"; FILE="$TMP/f"; fi
   [ "$(head -c5 "$FILE")" = "PGDMP" ] || die "this is not a pg_dump archive (it may be plain SQL); tell Claude what 'head -c 200' of it shows"
-  ARGS=(-U supabase_admin -d postgres --data-only --schema=public --disable-triggers --no-owner)
-  if ! dc "$APP" exec -T db pg_restore "${ARGS[@]}" < "$FILE" 2> "$TMP/err"; then
-    if grep -q "unsupported version" "$TMP/err"; then
-      # made by a newer pg_dump than this database ships with: use a newer client
-      PW=$(grep -E '^POSTGRES_PASSWORD=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
-      docker run --rm -i --network "${APP}_internal" -e PGPASSWORD="$PW" postgres:18 \
-        pg_restore -h db "${ARGS[@]}" < "$FILE" 2> "$TMP/err" || true
+  PW=$(grep -E '^POSTGRES_PASSWORD=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
+  load() {  # load <pg_restore selection...>
+    if ! dc "$APP" exec -T db pg_restore "${ARGS[@]}" "$@" < "$FILE" 2> "$TMP/err"; then
+      if grep -q "unsupported version" "$TMP/err"; then
+        # made by a newer pg_dump than this database ships with: use a newer client
+        docker run --rm -i --network "${APP}_internal" -e PGPASSWORD="$PW" postgres:18 \
+          pg_restore -h db "${ARGS[@]}" "$@" < "$FILE" 2> "$TMP/err" || true
+      fi
+      grep -v "^$" "$TMP/err" | head -20 >&2
     fi
-    grep -v "^$" "$TMP/err" | head -20 >&2
+  }
+  ARGS=(-U supabase_admin -d postgres --data-only --disable-triggers --no-owner)
+  # members' sign-in accounts first, so rows that belong to them have an owner
+  if [ "$(db_psql "$APP" -Atc "select count(*) from auth.users")" = "0" ]; then
+    load --schema=auth --table=users --table=identities
+  else
+    echo "this app already has sign-in accounts; leaving them as they are"
   fi
+  load --schema=public
   db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
+  echo "sign-in accounts: $(db_psql "$APP" -Atc "select count(*) from auth.users")"
   echo "rows now in $APP:"
   for t in $(db_psql "$APP" -Atc "select tablename from pg_tables where schemaname='public' order by 1"); do
     printf '  %-34s %s\n' "$t" "$(db_psql "$APP" -Atc "select count(*) from public.\"$t\"")"
