@@ -51,7 +51,7 @@ write_site() {
   {
     # ALSO_SERVE_DOMAINS: other names that show the same app (not a redirect), so
     # anything a member's browser stored under that name stays reachable
-    ALSO=$(grep -E '^ALSO_SERVE_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
+    ALSO=$(grep -E '^ALSO_SERVE_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ' || true)
     for d in $ALSO; do [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in ALSO_SERVE_DOMAINS"; done
     echo "$DOMAIN$(for d in $ALSO; do printf ', %s' "$d"; done) {"
     echo "	encode zstd gzip"
@@ -98,12 +98,13 @@ write_site() {
     echo "	header -Server"
     echo "}"
     # other domains that should send visitors to the main one (REDIRECT_DOMAINS in the app's .env)
-    REDIRECTS=$(grep -E '^REDIRECT_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
+    REDIRECTS=$(grep -E '^REDIRECT_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ' || true)
     for d in $REDIRECTS; do
       [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in REDIRECT_DOMAINS"
       echo "$d {"
       echo "	redir https://$DOMAIN{uri} permanent"
       echo "}"
     done
-  } > "$SITE"
+  } > "$SITE.new"
+  mv "$SITE.new" "$SITE"
 }

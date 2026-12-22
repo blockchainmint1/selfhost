@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Rewrite the proxy routes for every app and apply them. Takes seconds and
+# restarts nothing.   bin/routes
+source "$(dirname "$0")/_lib.sh"
+for d in "$ROOT"/apps/*/; do
+  [ -f "$d/.env" ] || continue
+  a=$(basename "$d"); write_site "$a"; echo "routes written: $a ($(head -1 "$ROOT/edge/sites/$a.caddy" | sed 's/ {$//'))"
+done
+EDGE=(docker compose -f "$ROOT/edge/compose.yml")
+"${EDGE[@]}" exec -T caddy caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 \
+  || { "${EDGE[@]}" logs --tail 5 caddy >&2; die "proxy config is invalid (see above)"; }
+"${EDGE[@]}" exec -T caddy caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1
+echo "applied"
