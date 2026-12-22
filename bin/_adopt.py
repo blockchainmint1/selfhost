@@ -6,7 +6,7 @@ Prints names only, never values. Signing keys and per-app hooks are left where t
 import os, re, sys, glob
 
 root, app = sys.argv[1], sys.argv[2]
-KEEP_PER_APP = re.compile(r"(SEED|WIF|KMS|KEY_ENC|MASTER|SIGNING|PRIVATE|WEBHOOK|TELEGRAM|BOT)")
+KEEP_PER_APP = re.compile(r"(SEED|WIF|KMS|KEY_ENC|MASTER|SIGNING|PRIVATE|WEBHOOK|TELEGRAM|BOT|^HME_ECOSYSTEM$)")
 LINE = re.compile(r"^([A-Z][A-Z0-9_]*)=(.*)$")
 
 def norm(v):
