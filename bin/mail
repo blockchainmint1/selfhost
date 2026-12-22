@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Turn on sign-in email (codes and links) for an app, sent through Amazon SES.
+#
+#   bin/mail <app> --from noreply@example.com [--name "Sender Name"]
+#
+# Uses the AWS_SES_REGION, AWS_SES_ACCESS_KEY_ID and AWS_SES_SECRET_ACCESS_KEY the
+# app already has (bin/secret), so nothing is typed or shown. The sender address
+# must be one Amazon SES has verified. Only the sign-in service is restarted.
+source "$(dirname "$0")/_lib.sh"
+APP="${1:-}"; require_app "$APP"; shift
+FROM=""; NAME=""
+while [ $# -gt 0 ]; do case "$1" in
+  --from) FROM="$2"; shift 2 ;;
+  --name) NAME="$2"; shift 2 ;;
+  *) die "unknown option $1" ;;
+esac; done
+[[ "$FROM" =~ ^[^@[:space:]]+@[A-Za-z0-9.-]+$ ]] || die "usage: bin/mail <app> --from noreply@example.com [--name \"Sender Name\"]"
+DIR="$(app_dir "$APP")"; ENVF="$DIR/.env"
+DOMAIN=$(grep -E '^DOMAIN=' "$ENVF" | cut -d= -f2-)
+ALSO=$(grep -E '^ALSO_SERVE_DOMAINS=' "$ENVF" | cut -d= -f2- | tr ',' ' ')
+touch "$ROOT/shared.env" "$DIR/app.env"
+
+# the sign-in email, served next to the app's other static files
+mkdir -p "$ROOT/assets/$APP/__l5e/mail"
+[ -f "$ROOT/assets/$APP/__l5e/mail/code.html" ] || cp "$ROOT/stack/mail/code.html" "$ROOT/assets/$APP/__l5e/mail/code.html"
+
+REDIRECTS="https://$DOMAIN/**"; for d in $ALSO; do REDIRECTS="$REDIRECTS,https://$d/**"; done
+python3 -I - "$ROOT/shared.env" "$DIR/app.env" "$ENVF" "$FROM" "${NAME:-$APP}" "https://$DOMAIN/__l5e/mail/code.html" "$REDIRECTS" <<'PY' || die "nothing changed"
+import base64, hashlib, hmac, os, re, sys
+shared, appenv, envf, sender, name, tpl, redirects = sys.argv[1:8]
+vals = {}
+for path in (shared, appenv):
+    for line in open(path, encoding="utf-8"):
+        m = re.match(r"^([A-Z][A-Z0-9_]*)=(.*)$", line.rstrip("\n"))
+        if not m: continue
+        v = m.group(2)
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"": v = v[1:-1]
+        if v: vals[m.group(1)] = v
+need = ["AWS_SES_REGION", "AWS_SES_ACCESS_KEY_ID", "AWS_SES_SECRET_ACCESS_KEY"]
+missing = [n for n in need if n not in vals]
+if missing:
+    sys.exit("error: not set for this app: " + ", ".join(missing) + "  (add with bin/secret)")
+region = vals["AWS_SES_REGION"].strip()
+# Amazon's published conversion from an access key's secret to its SMTP password
+def sign(key, msg): return hmac.new(key, msg.encode(), hashlib.sha256).digest()
+sig = sign(("AWS4" + vals["AWS_SES_SECRET_ACCESS_KEY"].strip()).encode(), "11111111")
+for part in (region, "ses", "aws4_request", "SendRawEmail"): sig = sign(sig, part)
+password = base64.b64encode(bytes([0x04]) + sig).decode()
+new = {
+    "SMTP_HOST": f"email-smtp.{region}.amazonaws.com", "SMTP_PORT": "587",
+    "SMTP_USER": vals["AWS_SES_ACCESS_KEY_ID"].strip(), "SMTP_PASS": password,
+    "SMTP_ADMIN_EMAIL": sender, "SMTP_SENDER_NAME": name,
+    "MAIL_TEMPLATE_URL": tpl, "ADDITIONAL_REDIRECT_URLS": redirects,
+}
+lines = [l for l in open(envf, encoding="utf-8").read().splitlines()
+         if not re.match(r"^(%s)=" % "|".join(new), l)]
+lines += [f"{k}={v}" for k, v in new.items()]
+tmp = envf + ".tmp"
+fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w", encoding="utf-8") as f: f.write("\n".join(lines) + "\n")
+os.replace(tmp, envf)
+print(f"sign-in email for this app goes through {new['SMTP_HOST']} as {sender}")
+PY
+dc "$APP" up -d --wait auth >/dev/null 2>&1 || die "the sign-in service did not restart; check: docker logs $APP-auth-1"
+echo "sign-in service restarted. Try signing in on https://$DOMAIN"
+echo "If no email arrives: docker logs --tail 20 $APP-auth-1 2>&1 | grep -iE 'mail|smtp|error'"

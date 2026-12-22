@@ -259,3 +259,16 @@ bin/migrate myapp ~/src/myapp --mark-applied     # so only future migrations are
 
 Verified by rebuilding a 63-table database from an export into an empty app and
 logging in as a restored member.
+
+## Sign-in email
+
+Apps that sign members in with an emailed code need a way to send it. If the app
+already has its Amazon SES keys (`AWS_SES_REGION`, `AWS_SES_ACCESS_KEY_ID`,
+`AWS_SES_SECRET_ACCESS_KEY`), one command sets it up:
+
+```bash
+bin/mail myapp --from noreply@example.com --name "My App"
+```
+
+The sender address must be verified in Amazon SES. The email shows a 6-digit code
+and a sign-in link; edit `assets/<app>/__l5e/mail/code.html` to restyle it.

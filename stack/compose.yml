@@ -68,6 +68,11 @@ services:
       GOTRUE_SMTP_USER: ${SMTP_USER}
       GOTRUE_SMTP_PASS: ${SMTP_PASS}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME}
+      # sign-in email that shows the 6-digit code as well as the link (set by bin/mail)
+      GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: ${MAIL_TEMPLATE_URL:-}
+      GOTRUE_MAILER_TEMPLATES_CONFIRMATION: ${MAIL_TEMPLATE_URL:-}
+      GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: ${MAIL_SUBJECT:-Your sign-in code}
+      GOTRUE_MAILER_SUBJECTS_CONFIRMATION: ${MAIL_SUBJECT:-Your sign-in code}
       GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
       GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
       GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
