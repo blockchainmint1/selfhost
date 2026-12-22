@@ -6,23 +6,25 @@
 # Then: bin/up <app>
 source "$(dirname "$0")/_lib.sh"
 
-[ $# -ge 2 ] || die "usage: bin/new-app <app> <domain> [--storage] [--realtime] [--web <checkout>]"
+[ $# -ge 2 ] || die "usage: bin/new-app <app> <domain> [--storage] [--realtime] [--web <checkout>] [--site-only]"
 APP="$1"; DOMAIN="$2"; shift 2
 [[ "$APP" =~ ^[a-z][a-z0-9-]{1,30}$ ]] || die "app name must be lowercase letters, digits and dashes"
 DIR="$(app_dir "$APP")"
 [ -e "$DIR/.env" ] && die "$DIR/.env already exists; refusing to overwrite its secrets"
 
-PROFILES=(); APP_SRC=""
+PROFILES=(); APP_SRC=""; SITE_ONLY=false
 while [ $# -gt 0 ]; do
   case "$1" in
     --storage)  PROFILES+=(storage) ;;
     --realtime) PROFILES+=(realtime) ;;
+    --site-only) SITE_ONLY=true ;;
     --web)      PROFILES+=(web); APP_SRC="$(cd "$2" && pwd)"; shift ;;
     *) die "unknown option $1" ;;
   esac
   shift
 done
 
+[ "$SITE_ONLY" = false ] || [ -n "$APP_SRC" ] || die "--site-only needs --web <checkout>"
 mkdir -p "$DIR"; chmod 700 "$DIR"
 JWT_SECRET=$(openssl rand -hex 32)
 umask 077
@@ -34,6 +36,8 @@ APP_DIR=$DIR
 STACK_DIR=$ROOT/stack
 APP_SRC=${APP_SRC:-$DIR}
 COMPOSE_PROFILES=$(IFS=,; echo "${PROFILES[*]:-}")
+# true = this app has no database or sign-in of its own; only the site runs.
+SITE_ONLY=$SITE_ONLY
 # Other domains that redirect to DOMAIN, separated by spaces. Point their DNS at this server too.
 REDIRECT_DOMAINS=
 # Other domains that show this same app without redirecting, separated by spaces.

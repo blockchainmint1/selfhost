@@ -9,6 +9,7 @@ x-restart: &restart
 services:
   db:
     <<: *restart
+    profiles: [backend]
     image: supabase/postgres:17.6.1.136
     volumes:
       - ./db-init/realtime.sql:/docker-entrypoint-initdb.d/migrations/99-realtime.sql:ro
@@ -38,6 +39,7 @@ services:
 
   auth:
     <<: *restart
+    profiles: [backend]
     image: supabase/gotrue:v2.199.0
     depends_on:
       db: { condition: service_healthy }
@@ -92,6 +94,7 @@ services:
 
   rest:
     <<: *restart
+    profiles: [backend]
     image: postgrest/postgrest:v14.18
     depends_on:
       db: { condition: service_healthy }

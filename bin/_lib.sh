@@ -21,7 +21,11 @@ dc() {
   export ALIASES_ENV="$(app_dir "$app")/.aliases.env"
   ( umask 077; python3 -I "$ROOT/bin/_aliases.py" "$ROOT/stack/aliases.conf" \
       "$SHARED_ENV" "$(app_dir "$app")/app.env" > "$ALIASES_ENV" )
-  docker compose --env-file "$(app_dir "$app")/.env" -f "$ROOT/stack/compose.yml" "$@"
+  # every app has the database services unless it was created with --site-only
+  local profiles
+  profiles=$(grep -E '^COMPOSE_PROFILES=' "$(app_dir "$app")/.env" | cut -d= -f2- || true)
+  grep -qE '^SITE_ONLY=true$' "$(app_dir "$app")/.env" || profiles="backend${profiles:+,$profiles}"
+  COMPOSE_PROFILES="$profiles" docker compose --env-file "$(app_dir "$app")/.env" -f "$ROOT/stack/compose.yml" "$@"
 }
 
 # psql as the database superuser inside the app's db container
@@ -55,12 +59,14 @@ write_site() {
     for d in $ALSO; do [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in ALSO_SERVE_DOMAINS"; done
     echo "$DOMAIN$(for d in $ALSO; do printf ', %s' "$d"; done) {"
     echo "	encode zstd gzip"
-    echo "	handle_path /auth/v1/* {"
-    echo "		reverse_proxy $APP-auth:9999"
-    echo "	}"
-    echo "	handle_path /rest/v1/* {"
-    echo "		reverse_proxy $APP-rest:3000"
-    echo "	}"
+    if ! grep -qE '^SITE_ONLY=true$' "$(app_dir "$APP")/.env"; then
+      echo "	handle_path /auth/v1/* {"
+      echo "		reverse_proxy $APP-auth:9999"
+      echo "	}"
+      echo "	handle_path /rest/v1/* {"
+      echo "		reverse_proxy $APP-rest:3000"
+      echo "	}"
+    fi
     if [[ " $PROFILES " == *" storage "* ]]; then
       echo "	handle_path /storage/v1/* {"
       echo "		reverse_proxy $APP-storage:5000"

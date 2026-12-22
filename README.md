@@ -272,3 +272,14 @@ bin/mail myapp --from noreply@example.com --name "My App"
 
 The sender address must be verified in Amazon SES. The email shows a 6-digit code
 and a sign-in link; edit `assets/<app>/__l5e/mail/code.html` to restyle it.
+
+## Sites with no database
+
+Some apps keep everything in the visitor's browser and have no database or
+sign-in. Create those with `--site-only`: only the site runs, which saves about
+200 MB of memory per app.
+
+```bash
+bin/new-app doge-wallet doge.example.com --web ~/src/doge-wallet --site-only
+bin/up doge-wallet
+```
