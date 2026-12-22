@@ -103,8 +103,18 @@ Lovable projects keep migrations in two folders: `supabase/migrations` (older)
 and `drizzle/migrations` (newer). `bin/migrate` applies both, in order, and
 remembers what it has applied, so it is safe to re-run after pulling new commits.
 
+Some projects never recorded their structure as migrations (their repo has few
+or no migration files). For those, have the structure exported from the live
+database into `supabase/schema.sql` (schema only: `pg_dump --schema-only
+--no-owner --schema=public`) and start from it:
+
+```bash
+bin/migrate cannabiscoins ~/src/cannabiscoins --baseline
+```
+
 Verified so far: `seed-cex` (298 files) rebuilds all 176 tables and 182 functions
-the app expects, and the app runs against the result. Things that were created
+the app expects, and the app runs against the result; `cannabiscoins` from an
+exported `schema.sql` rebuilds all 63 tables, 28 functions and 79 access rules. Things that were created
 outside the migration files do not come across and must be re-created: storage
 buckets, scheduled jobs, and the app's secrets.
 

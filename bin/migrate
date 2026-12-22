@@ -4,11 +4,22 @@
 #   2. drizzle/migrations/*.sql    (Lovable's newer one, in journal order)
 #
 #   bin/migrate <app> <path-to-app-checkout>
+#
+# Some projects never recorded their structure as migrations. For those, export
+# the structure from the live database into supabase/schema.sql (pg_dump
+# --schema-only --no-owner --schema=public) and start from it:
+#
+#   bin/migrate <app> <path-to-app-checkout> --baseline
+#
+# That loads schema.sql into the empty database and marks every migration file
+# that exists today as already applied, since the export includes their effect.
+# Later migrations are then applied by the normal command.
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
-SRC="${2:-}"
-[ -d "$SRC/supabase/migrations" ] || [ -d "$SRC/drizzle/migrations" ] \
-  || die "no supabase/migrations or drizzle/migrations folder in '$SRC'"
+SRC="${2:-}"; MODE="${3:-}"
+[ -z "$MODE" ] || [ "$MODE" = "--baseline" ] || die "unknown option $MODE"
+[ -d "$SRC/supabase/migrations" ] || [ -d "$SRC/drizzle/migrations" ] || [ -f "$SRC/supabase/schema.sql" ] \
+  || die "no supabase/migrations, drizzle/migrations or supabase/schema.sql in '$SRC'"
 
 db_psql "$APP" -q <<'SQL'
 set client_min_messages = warning;
@@ -18,11 +29,45 @@ create table if not exists supabase_migrations.schema_migrations (
 SQL
 
 applied=0; skipped=0
+BASELINE=0
+
+if [ "$MODE" = "--baseline" ]; then
+  f="$SRC/supabase/schema.sql"; [ -f "$f" ] || die "--baseline needs $f"
+  [ "$(db_psql "$APP" -Atc "select count(*) from supabase_migrations.schema_migrations")" = "0" ] \
+    || die "this database already has migrations applied; --baseline is only for an empty one"
+  [ "$(db_psql "$APP" -Atc "select count(*) from pg_tables where schemaname='public'")" = "0" ] \
+    || die "the public schema already has tables; --baseline is only for an empty database"
+  grep -qE '^COPY .+ FROM stdin;' "$f" && die "$f contains table data; it must be a schema-only export"
+  # extensions the structure refers to but a public-schema export does not create
+  for pair in 'pgmq\.:pgmq' 'cron\.:pg_cron' 'net\.http:pg_net' 'vault\.:supabase_vault'; do
+    if grep -qE "\b${pair%%:*}" "$f"; then
+      db_psql "$APP" -qc "set client_min_messages=warning; create extension if not exists ${pair##*:}" >/dev/null
+    fi
+  done
+  echo "loading schema.sql"
+  # as "postgres", so tables and functions get the same owner they have on hosted Supabase
+  # drop permission lines for roles that only exist on the old host (e.g. Lovable's own tooling role)
+  roles=$(db_psql "$APP" -Atc "select string_agg(rolname, '|') from pg_roles")
+  unknown=$(grep -oE '^(ALTER DEFAULT PRIVILEGES .+ )?(GRANT|REVOKE) .+ (TO|FROM) [a-z_0-9]+;$' "$f" | sed -E 's/.* (TO|FROM) ([a-z_0-9]+);$/\2/' \
+              | sort -u | grep -vxE "PUBLIC|$roles" || true)
+  [ -z "$unknown" ] || echo "skipping permissions for roles that do not exist here: $(echo $unknown)"
+  skip_roles=$(echo $unknown | tr ' ' '|')
+  { echo "set role postgres;"; grep -vE '^(\\(un)?restrict |CREATE SCHEMA public;|COMMENT ON SCHEMA public |ALTER DEFAULT PRIVILEGES FOR ROLE supabase_admin )' "$f" \
+      | { if [ -n "$skip_roles" ]; then grep -vE "^(ALTER DEFAULT PRIVILEGES .+ )?(GRANT|REVOKE) .+ (TO|FROM) ($skip_roles);\$"; else cat; fi; }; echo; \
+    echo "reset role; insert into supabase_migrations.schema_migrations(version,name) values ('baseline','schema.sql');"; } \
+    | db_psql "$APP" -q --single-transaction >/dev/null \
+    || die "schema.sql failed to load; nothing was kept."
+  BASELINE=1
+fi
 
 # apply_file <path> <version-key> <name>
 apply_file() {
   local f="$1" version="$2" name="$3"
   if [ "$(db_psql "$APP" -Atc "select 1 from supabase_migrations.schema_migrations where version='$version'")" = "1" ]; then
+    skipped=$((skipped + 1)); return 0
+  fi
+  if [ "$BASELINE" = "1" ]; then
+    db_psql "$APP" -qc "insert into supabase_migrations.schema_migrations(version,name) values ('$version','$name')" >/dev/null
     skipped=$((skipped + 1)); return 0
   fi
   echo "applying $name"
@@ -58,4 +103,8 @@ for e in sorted(json.load(open(sys.argv[1]))["entries"], key=lambda e: e["idx"])
 fi
 
 db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
-echo "done: $applied applied, $skipped already in place"
+if [ "$BASELINE" = "1" ]; then
+  echo "done: schema.sql loaded, $skipped existing migration files marked as already applied"
+else
+  echo "done: $applied applied, $skipped already in place"
+fi
