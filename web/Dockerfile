@@ -70,6 +70,20 @@ for (const name of wanted) add(name, process.cwd());
 FILL_MISSING
 RUN bun /tmp/fill-missing.mjs
 
+# The app runs behind the proxy, which is the only thing that can reach it. Tell
+# the server to believe the proxy when it says a request arrived over HTTPS;
+# otherwise the app builds http:// links to itself (sign-in return addresses,
+# webhooks) and marks cookies as insecure.
+RUN cat > /tmp/trust-proxy.mjs <<'TRUST_PROXY'
+import fs from "node:fs";
+const f = ".output/server/index.mjs";
+const src = fs.readFileSync(f, "utf8");
+const out = src.replace(/\bserve\(\{(\s*)port,/, "serve({$1trustProxy: true,$1port,");
+if (out === src) { console.log("WARNING: could not switch on proxy trust; the app will see http:// addresses"); }
+else { fs.writeFileSync(f, out); console.log("proxy trust switched on"); }
+TRUST_PROXY
+RUN bun /tmp/trust-proxy.mjs
+
 FROM node:22-slim
 WORKDIR /app
 ENV NODE_ENV=production
