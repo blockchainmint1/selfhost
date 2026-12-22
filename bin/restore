@@ -12,11 +12,16 @@
 # loads only the rows of the app's own tables from a Lovable "Export database"
 # file (any file name), after bin/migrate has created the structure. Members'
 # sign-in accounts come across too, if the app has none yet.
+#
+#   bin/restore <app> <file> --permissions
+#
+# re-applies only the export's permissions (who may read or write each table and
+# function). Safe to repeat.
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
 FILE="${2:-}"; [ -f "$FILE" ] || die "usage: bin/restore <app> <file>"
 
-if [ "${3:-}" = "--data" ]; then
+if [ "${3:-}" = "--data" ] || [ "${3:-}" = "--permissions" ]; then
   # Rows only, for the app's own tables (the public schema), into a database whose
   # structure bin/migrate has already created. This is the mode for a Lovable
   # "Export database" file: members' sign-in accounts and the app's rows, nothing else.
@@ -31,9 +36,44 @@ if [ "${3:-}" = "--data" ]; then
         docker run --rm -i --network "${APP}_internal" -e PGPASSWORD="$PW" postgres:18 \
           pg_restore -h db "${ARGS[@]}" "$@" < "$FILE" 2> "$TMP/err" || true
       fi
-      grep -v "^$" "$TMP/err" | grep -vE 'schema "public" already exists|role "sandbox_exec" does not exist|permission denied to change default privileges|^Command was:|^ALTER DEFAULT PRIVILEGES |errors ignored on restore|^pg_restore: (from|while|error: could not execute query)|WARNING:  no privileges' | head -20 >&2 || true
+      grep -v "^$" "$TMP/err" | grep -vE 'schema "public" already exists|role "sandbox_exec" does not exist|permission denied to change default privileges|^Command was:|^ALTER DEFAULT PRIVILEGES |^(GRANT|REVOKE) |errors ignored on restore|^pg_restore: (from|while|error: could not execute query)|WARNING:  no privileges' | head -20 >&2 || true
     fi
   }
+  # Re-apply the export's permission entries for the app's tables and functions.
+  # pg_dump writes one entry per object holding all its GRANTs; if one names a role
+  # that only exists on the old host, the whole entry is rejected and the object is
+  # left with no permissions. So: create such roles as empty placeholders, apply, drop them.
+  perms() {
+    local PG=(-U supabase_admin -d postgres --no-owner --role=postgres) round missing made="" r
+    docker compose -p "$APP" cp "$FILE" db:/tmp/restore.dump >/dev/null 2>&1
+    inbox() { dc "$APP" exec -T db "$@"; }
+    if ! inbox pg_restore -l /tmp/restore.dump > "$TMP/all.list" 2> "$TMP/err"; then
+      NEWER=1
+      docker run --rm -i postgres:18 pg_restore -l < "$FILE" > "$TMP/all.list" || die "cannot read the export"
+    fi
+    grep -E '^[0-9]+; [0-9]+ [0-9]+ ACL public ' "$TMP/all.list" > "$TMP/acl.list" || true
+    [ -s "$TMP/acl.list" ] || { echo "the export holds no permission entries"; inbox rm -f /tmp/restore.dump; return 0; }
+    for round in 1 2 3; do
+      if [ -n "${NEWER:-}" ]; then
+        docker run --rm --network "${APP}_internal" -e PGPASSWORD="$PW" -v "$FILE:/r.dump:ro" -v "$TMP/acl.list:/acl.list:ro" \
+          postgres:18 pg_restore -h db "${PG[@]}" -L /acl.list /r.dump 2> "$TMP/err" || true
+      else
+        inbox sh -c 'cat > /tmp/acl.list' < "$TMP/acl.list"
+        inbox pg_restore "${PG[@]}" -L /tmp/acl.list /tmp/restore.dump 2> "$TMP/err" || true
+      fi
+      missing=$(grep -oE 'role "[a-z_0-9]+" does not exist' "$TMP/err" | sed -E 's/role "(.*)" does.*/\1/' | sort -u || true)
+      [ -n "$missing" ] || break
+      for r in $missing; do db_psql "$APP" -qc "create role \"$r\" nologin" >/dev/null 2>&1 && made="$made $r"; done
+    done
+    for r in $made; do db_psql "$APP" -qc "drop owned by \"$r\"; drop role \"$r\"" >/dev/null; done
+    inbox rm -f /tmp/restore.dump /tmp/acl.list
+    grep -E 'error' "$TMP/err" | grep -v 'errors ignored' | head -5 >&2 || true
+    echo "permissions applied: $(wc -l < "$TMP/acl.list") entries$([ -z "$made" ] || echo " (ignored roles that only exist on the old host:$made)")"
+  }
+  if [ "${3:-}" = "--permissions" ]; then
+    perms; db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null; exit 0
+  fi
+
   ARGS=(-U supabase_admin -d postgres --data-only --disable-triggers --no-owner)
   # members' sign-in accounts first, so rows that belong to them have an owner
   if [ "$(db_psql "$APP" -Atc "select count(*) from auth.users")" = "0" ]; then
@@ -49,6 +89,7 @@ if [ "${3:-}" = "--data" ]; then
     done
     ARGS=(-U supabase_admin -d postgres --no-owner --role=postgres)
     load --schema=public
+    perms
     STRUCTURE=1
   else
     load --schema=public
