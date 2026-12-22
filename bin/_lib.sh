@@ -44,12 +44,16 @@ make_jwt() {
 
 # (Re)write the proxy rules for one app from its .env. Called by new-app and up.
 write_site() {
-  local APP="$1" DOMAIN PROFILES SITE REDIRECTS d
+  local APP="$1" DOMAIN PROFILES SITE REDIRECTS ALSO d
   DOMAIN=$(grep -E '^DOMAIN=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
   PROFILES=$(grep -E '^COMPOSE_PROFILES=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
   SITE="$ROOT/edge/sites/$APP.caddy"
   {
-    echo "$DOMAIN {"
+    # ALSO_SERVE_DOMAINS: other names that show the same app (not a redirect), so
+    # anything a member's browser stored under that name stays reachable
+    ALSO=$(grep -E '^ALSO_SERVE_DOMAINS=' "$(app_dir "$APP")/.env" | cut -d= -f2- | tr ',' ' ')
+    for d in $ALSO; do [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in ALSO_SERVE_DOMAINS"; done
+    echo "$DOMAIN$(for d in $ALSO; do printf ', %s' "$d"; done) {"
     echo "	encode zstd gzip"
     echo "	handle_path /auth/v1/* {"
     echo "		reverse_proxy $APP-auth:9999"

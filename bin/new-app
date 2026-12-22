@@ -36,6 +36,8 @@ APP_SRC=${APP_SRC:-$DIR}
 COMPOSE_PROFILES=$(IFS=,; echo "${PROFILES[*]:-}")
 # Other domains that redirect to DOMAIN, separated by spaces. Point their DNS at this server too.
 REDIRECT_DOMAINS=
+# Other domains that show this same app without redirecting, separated by spaces.
+ALSO_SERVE_DOMAINS=
 
 POSTGRES_PASSWORD=$(openssl rand -hex 24)
 JWT_SECRET=$JWT_SECRET
