@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Health of the whole server at a glance.   bin/status
+# For every app: does its site answer, are its containers up, how much memory
+# they use against their ceiling, and how often they have restarted. Then the
+# disk. Exits non-zero when something needs attention, so it can run on a timer.
+source "$(dirname "$0")/_lib.sh"
+
+bad=0
+printf '%-16s %-34s %-6s %s\n' APP DOMAIN SITE CONTAINERS
+for env in "$ROOT"/apps/*/.env; do
+  [ -f "$env" ] || continue
+  app=$(basename "$(dirname "$env")")
+  domain=$(grep -E '^DOMAIN=' "$env" | cut -d= -f2-)
+  # ask the proxy on this machine directly, so the answer does not depend on DNS
+  code=$(curl -s -o /dev/null -m 10 --resolve "$domain:443:127.0.0.1" -w '%{http_code}' "https://$domain/" || true)
+  case "$code" in 2*|3*) site=ok ;; *) site="$code!"; bad=1 ;; esac
+  notes=""
+  while IFS=$'\t' read -r name state; do
+    [ -n "$name" ] || continue
+    restarts=$(docker inspect -f '{{.RestartCount}}' "$name" 2>/dev/null || echo "?")
+    oom=$(docker inspect -f '{{.State.OOMKilled}}' "$name" 2>/dev/null || echo false)
+    svc=${name#"$app"-}; svc=${svc%-[0-9]*}
+    note="$svc"
+    [ "$state" = running ] || { note="$svc($state)"; bad=1; }
+    [ "$restarts" = 0 ] || [ "$restarts" = "?" ] || { note="$note[restarted ${restarts}x]"; bad=1; }
+    [ "$oom" = true ] && { note="$note[ran out of memory]"; bad=1; }
+    notes="$notes $note"
+  done < <(docker ps -a --filter "label=com.docker.compose.project=$app" --format '{{.Names}}\t{{.State}}')
+  [ -n "$notes" ] || { notes=" (nothing running)"; bad=1; }
+  printf '%-16s %-34s %-6s%s\n' "$app" "$domain" "$site" "$notes"
+done
+
+echo
+echo "Memory in use (against each container's ceiling):"
+docker stats --no-stream --format '{{.Name}}\t{{.MemUsage}}\t{{.MemPerc}}' | sort \
+  | awk -F'\t' '{ printf "  %-28s %-24s %s\n", $1, $2, $3 }'
+
+echo
+free -h | awk 'NR==2 { printf "Machine memory: %s used of %s (%s still available)\n", $3, $2, $7 }'
+read -r size used avail pct <<<"$(df -h --output=size,used,avail,pcent "$ROOT" | tail -1)"
+echo "Disk: $used used of $size ($pct), $avail free"
+[ "${pct%\%}" -lt 85 ] || { echo "  !! disk is over 85% full: run 'docker builder prune -f' and remove old backups"; bad=1; }
+
+[ "$bad" = 0 ] && echo && echo "All good." || { echo; echo "Something above needs attention (marked with ! or in brackets)."; }
+exit "$bad"

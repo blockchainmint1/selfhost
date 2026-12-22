@@ -3,12 +3,22 @@
 # the shared "edge" Docker network by their <app>-<service> aliases.
 name: ${APP}
 
+# Applied to every service: restart after a crash, and keep at most 30 MB of
+# log per container so logs can never fill the disk.
 x-restart: &restart
   restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+# Memory ceilings. A service that grows past its ceiling is restarted on its
+# own instead of starving every other app on the machine. Raise one for a busy
+# app by adding e.g. WEB_MEM_LIMIT=1g to apps/<app>/.env, then bin/up <app>.
 
 services:
   db:
     <<: *restart
+    mem_limit: ${DB_MEM_LIMIT:-1g}
     profiles: [backend]
     image: supabase/postgres:17.6.1.136
     volumes:
@@ -39,6 +49,7 @@ services:
 
   auth:
     <<: *restart
+    mem_limit: ${AUTH_MEM_LIMIT:-256m}
     profiles: [backend]
     image: supabase/gotrue:v2.199.0
     depends_on:
@@ -94,6 +105,7 @@ services:
 
   rest:
     <<: *restart
+    mem_limit: ${REST_MEM_LIMIT:-256m}
     profiles: [backend]
     image: postgrest/postgrest:v14.18
     depends_on:
@@ -115,6 +127,7 @@ services:
   # Only started when the app uses file storage (COMPOSE_PROFILES contains "storage").
   storage:
     <<: *restart
+    mem_limit: ${STORAGE_MEM_LIMIT:-512m}
     profiles: [storage]
     image: supabase/storage-api:v1.98.7
     depends_on:
@@ -145,6 +158,7 @@ services:
   # Only started when the app uses live subscriptions (COMPOSE_PROFILES contains "realtime").
   realtime:
     <<: *restart
+    mem_limit: ${REALTIME_MEM_LIMIT:-768m}
     profiles: [realtime]
     image: supabase/realtime:v2.177.1
     depends_on:
@@ -180,6 +194,8 @@ services:
   # The app's own Node server, built from its repo checkout (COMPOSE_PROFILES contains "web").
   web:
     <<: *restart
+    mem_limit: ${WEB_MEM_LIMIT:-512m}
+    cpus: ${WEB_CPUS:-1}
     profiles: [web]
     build:
       context: ${APP_SRC}

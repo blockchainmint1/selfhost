@@ -283,3 +283,27 @@ sign-in. Create those with `--site-only`: only the site runs, which saves about
 bin/new-app doge-wallet doge.example.com --web ~/src/doge-wallet --site-only
 bin/up doge-wallet
 ```
+
+## Keeping one app from sinking the others
+
+Every app runs in its own containers with its own database and secrets, so a
+bug in one app's code stays in that app. What they share is the machine, so
+each container also has:
+
+- **A memory ceiling.** A container that grows past it is restarted by itself
+  instead of starving the rest. Defaults: site 512 MB (and one CPU), database
+  1 GB, sign-in and API 256 MB each, storage 512 MB, realtime 768 MB. Raise one
+  for a busy app by adding e.g. `WEB_MEM_LIMIT=1g` or `DB_MEM_LIMIT=2g` to
+  `apps/<app>/.env`, then `bin/up <app>`.
+- **A log cap** of 30 MB per container, so logs cannot fill the disk.
+
+Both take effect for an app the next time `bin/up <app>` runs.
+
+`bin/status` shows the whole server in one screen: whether each site answers,
+which containers are up, restarts, anything that ran out of memory, memory in
+use against each ceiling, and free disk. It exits non-zero when something needs
+attention.
+
+Still shared and not covered by the above: the proxy (one Caddy for every
+domain), the disk, and the instance itself. Building an app (`bin/up`) is not
+memory-limited either.
