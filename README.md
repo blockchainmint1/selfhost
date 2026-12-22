@@ -244,3 +244,18 @@ and run `bin/up <app>`. Certificates for them are issued automatically.
 
 `bin/rm-app <app>` removes an app's containers, database and settings from the
 server after asking you to type its name. There is no undo.
+
+## Moving an app with its data, from a Lovable database export alone
+
+Lovable's "Export database" file holds the structure as well as the rows, so no
+schema file or working migrations are needed:
+
+```bash
+bin/new-app myapp myapp.com --web ~/src/myapp
+bin/up myapp
+bin/restore myapp ~/myapp.backup --data          # structure, rows and members' sign-in accounts
+bin/migrate myapp ~/src/myapp --mark-applied     # so only future migrations are ever applied
+```
+
+Verified by rebuilding a 63-table database from an export into an empty app and
+logging in as a restored member.

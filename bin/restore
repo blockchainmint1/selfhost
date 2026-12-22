@@ -31,7 +31,7 @@ if [ "${3:-}" = "--data" ]; then
         docker run --rm -i --network "${APP}_internal" -e PGPASSWORD="$PW" postgres:18 \
           pg_restore -h db "${ARGS[@]}" "$@" < "$FILE" 2> "$TMP/err" || true
       fi
-      grep -v "^$" "$TMP/err" | head -20 >&2
+      grep -v "^$" "$TMP/err" | grep -vE 'schema "public" already exists|role "sandbox_exec" does not exist|permission denied to change default privileges|^Command was:|^ALTER DEFAULT PRIVILEGES |errors ignored on restore|^pg_restore: (from|while|error: could not execute query)|WARNING:  no privileges' | head -20 >&2 || true
     fi
   }
   ARGS=(-U supabase_admin -d postgres --data-only --disable-triggers --no-owner)
@@ -41,8 +41,20 @@ if [ "${3:-}" = "--data" ]; then
   else
     echo "this app already has sign-in accounts; leaving them as they are"
   fi
-  load --schema=public
+  if [ "$(db_psql "$APP" -Atc "select count(*) from pg_tables where schemaname='public'")" = "0" ]; then
+    # nothing here yet: take the structure from the export as well (tables, functions, access rules)
+    echo "no tables yet: loading structure and rows from the export"
+    for pair in 'pgmq:pgmq' 'pg_cron:pg_cron' 'pg_net:pg_net' 'supabase_vault:supabase_vault'; do
+      db_psql "$APP" -qc "set client_min_messages=warning; create extension if not exists ${pair##*:}" >/dev/null 2>&1 || true
+    done
+    ARGS=(-U supabase_admin -d postgres --no-owner --role=postgres)
+    load --schema=public
+    STRUCTURE=1
+  else
+    load --schema=public
+  fi
   db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
+  [ -z "${STRUCTURE:-}" ] || echo "structure came from the export. Now run: bin/migrate $APP <checkout> --mark-applied"
   echo "sign-in accounts: $(db_psql "$APP" -Atc "select count(*) from auth.users")"
   echo "rows now in $APP:"
   for t in $(db_psql "$APP" -Atc "select tablename from pg_tables where schemaname='public' order by 1"); do

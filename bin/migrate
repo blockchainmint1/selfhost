@@ -17,8 +17,8 @@
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
 SRC="${2:-}"; MODE="${3:-}"
-[ -z "$MODE" ] || [ "$MODE" = "--baseline" ] || die "unknown option $MODE"
-[ -d "$SRC/supabase/migrations" ] || [ -d "$SRC/drizzle/migrations" ] || [ -f "$SRC/supabase/schema.sql" ] \
+[ -z "$MODE" ] || [ "$MODE" = "--baseline" ] || [ "$MODE" = "--mark-applied" ] || die "unknown option $MODE"
+[ "$MODE" = "--mark-applied" ] || [ -d "$SRC/supabase/migrations" ] || [ -d "$SRC/drizzle/migrations" ] || [ -f "$SRC/supabase/schema.sql" ] \
   || die "no supabase/migrations, drizzle/migrations or supabase/schema.sql in '$SRC'"
 
 db_psql "$APP" -q <<'SQL'
@@ -30,6 +30,14 @@ SQL
 
 applied=0; skipped=0
 BASELINE=0
+
+if [ "$MODE" = "--mark-applied" ]; then
+  # the structure was loaded another way (bin/restore --data from a full export):
+  # record today's migration files as done so only later ones are ever applied
+  [ "$(db_psql "$APP" -Atc "select count(*) from pg_tables where schemaname='public'")" != "0" ] \
+    || die "the database has no tables yet; load the export first"
+  BASELINE=1
+fi
 
 if [ "$MODE" = "--baseline" ]; then
   f="$SRC/supabase/schema.sql"; [ -f "$f" ] || die "--baseline needs $f"
@@ -67,7 +75,7 @@ apply_file() {
     skipped=$((skipped + 1)); return 0
   fi
   if [ "$BASELINE" = "1" ]; then
-    db_psql "$APP" -qc "insert into supabase_migrations.schema_migrations(version,name) values ('$version','$name')" >/dev/null
+    db_psql "$APP" -qc "insert into supabase_migrations.schema_migrations(version,name) values ('$version','$name') on conflict do nothing" >/dev/null
     skipped=$((skipped + 1)); return 0
   fi
   echo "applying $name"
@@ -104,7 +112,7 @@ fi
 
 db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
 if [ "$BASELINE" = "1" ]; then
-  echo "done: schema.sql loaded, $skipped existing migration files marked as already applied"
+  echo "done: $([ "$MODE" = "--baseline" ] && echo "schema.sql loaded, ")$skipped existing migration files marked as already applied"
 else
   echo "done: $applied applied, $skipped already in place"
 fi
