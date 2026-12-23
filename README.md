@@ -139,6 +139,27 @@ bin/fetch-assets seed-cex ~/src/seed-cex https://seeds.honest.money
 They land in `assets/<app>/` (not in git, so include that folder in your own
 backups) and the proxy serves them at the same paths.
 
+## Copy stored files (buckets)
+
+Files the app itself stored (logos, uploads, signatures) live in storage
+buckets and are not in the database export. For an app created with
+`--storage`, put them back with `bin/files`:
+
+```bash
+bin/files myapp put sale-signatures ~/files/sale-signatures
+```
+
+uploads a folder, keeping each file's path inside the bucket. When the old
+site still hands files out at a public address, fetch them by path instead:
+
+```bash
+printf 'a/logo.png\nb/logo.png\n' | bin/files myapp pull store-logos https://old-site.example/api/public/store-logo
+```
+
+`bin/files myapp list` shows how many files each bucket holds. Buckets are
+created private unless you add `--public`. The files land in
+`apps/<app>/storage/`, so include that folder in your own backups.
+
 ## 4. Run the app itself
 
 The apps are server-rendered (TanStack Start) and need a Node process, not just

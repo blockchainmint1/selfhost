@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Stored files (logos, uploads, signatures): put them into an app's file storage.
+# For apps created with --storage. Files keep their folder paths inside the bucket.
+#
+#   bin/files <app> put <bucket> <folder> [--public]     upload everything under <folder>
+#   bin/files <app> pull <bucket> <base-url> [--public]  read paths on standard input, one per line,
+#                                                        download <base-url>/<path> and store it as <path>
+#   bin/files <app> list                                 how many files each bucket holds
+#
+# A bucket that does not exist yet is created (private unless --public).
+# Running it again replaces files of the same path, so it is safe to repeat.
+source "$(dirname "$0")/_lib.sh"
+
+APP="${1:-}"; ACTION="${2:-}"
+[ -n "$APP" ] && [ -n "$ACTION" ] || die "usage: bin/files <app> put|pull|list ..."
+require_app "$APP"
+grep -E '^COMPOSE_PROFILES=' "$(app_dir "$APP")/.env" | grep -q storage || die "'$APP' was not created with --storage"
+
+CID=$(dc "$APP" ps -q storage 2>/dev/null | head -1)
+[ -n "$CID" ] || die "the file storage for '$APP' is not running (bin/up $APP)"
+IP=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$CID" | awk '{print $1}')
+API="http://$IP:5000"
+
+# the key goes to curl in a private file, never on a command line
+HDR=$(mktemp); TMP=$(mktemp -d); chmod 600 "$HDR"; trap 'rm -rf "$HDR" "$TMP"' EXIT
+KEY=$(grep -E '^SERVICE_ROLE_KEY=' "$(app_dir "$APP")/.env" | cut -d= -f2-)
+printf 'Authorization: Bearer %s\napikey: %s\n' "$KEY" "$KEY" > "$HDR"
+
+if [ "$ACTION" = list ]; then
+  db_psql "$APP" -At -F '  ' -c "select b.id, count(o.id) || ' files', case when b.public then 'public' else 'private' end
+    from storage.buckets b left join storage.objects o on o.bucket_id = b.id group by b.id, b.public order by 1"
+  exit 0
+fi
+
+BUCKET="${3:-}"; SRC="${4:-}"; PUBLIC=false
+[ "${5:-}" = "--public" ] && PUBLIC=true
+[[ "$BUCKET" =~ ^[a-z0-9][a-z0-9._-]{1,62}$ ]] || die "bucket name looks wrong: '$BUCKET'"
+[ -n "$SRC" ] || die "usage: bin/files <app> $ACTION <bucket> <folder-or-url> [--public]"
+
+code=$(curl -s -o /dev/null -w '%{http_code}' -H @"$HDR" "$API/bucket/$BUCKET")
+if [ "$code" != 200 ]; then
+  curl -sf -o /dev/null -H @"$HDR" -H 'Content-Type: application/json' \
+    -d "{\"id\":\"$BUCKET\",\"name\":\"$BUCKET\",\"public\":$PUBLIC}" "$API/bucket" \
+    || die "could not create bucket '$BUCKET'"
+  echo "created bucket $BUCKET ($([ $PUBLIC = true ] && echo public || echo private))"
+fi
+
+ok=0; failed=0; missing=0
+store() {  # <file on disk> <path in bucket>
+  local type; type=$(file -b --mime-type "$1" 2>/dev/null || echo application/octet-stream)
+  local enc; enc=$(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$2")
+  if curl -sf -o /dev/null -X POST -H @"$HDR" -H "Content-Type: $type" -H 'x-upsert: true' \
+       --data-binary @"$1" "$API/object/$BUCKET/$enc"; then ok=$((ok+1)); else failed=$((failed+1)); echo "  FAILED  $2"; fi
+}
+
+case "$ACTION" in
+  put)
+    [ -d "$SRC" ] || die "no such folder: $SRC"
+    while IFS= read -r -d '' f; do store "$f" "${f#"$SRC"/}"; done < <(find "${SRC%/}" -type f -print0)
+    SRC="${SRC%/}"
+    ;;
+  pull)
+    [[ "$SRC" =~ ^https://[A-Za-z0-9./_-]+$ ]] || die "base address must start with https://"
+    while IFS= read -r p; do
+      p="${p#/}"; [ -n "$p" ] || continue
+      [[ "$p" == *..* ]] && { echo "  skipped odd path  $p"; continue; }
+      enc=$(python3 -I -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' "$p")
+      c=$(curl -s -L -m 300 -o "$TMP/f" -w '%{http_code}' "${SRC%/}/$enc" || echo 000)
+      case "$c" in
+        200) store "$TMP/f" "$p" ;;
+        404) missing=$((missing+1)); echo "  gone on the old site  $p" ;;
+        *)   failed=$((failed+1)); echo "  FAILED ($c)  $p" ;;
+      esac
+    done
+    ;;
+  *) die "unknown action '$ACTION' (put, pull or list)" ;;
+esac
+echo "$BUCKET: $ok stored, $missing gone on the old site, $failed failed"
+[ "$failed" = 0 ]
