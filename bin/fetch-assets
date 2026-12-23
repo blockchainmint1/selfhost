@@ -24,22 +24,41 @@ if [ "${4:-}" = "--via" ]; then
   VIA=(--resolve "${ORIGIN#https://}:443:$5")
 fi
 OUT="$ROOT/assets/$APP"; mkdir -p "$OUT"
-paths=$(grep -rhoE '/__l5e/assets-v1/[A-Za-z0-9._%/-]+' "$SRC" \
-          --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.output --exclude-dir=dist 2>/dev/null | sort -u)
-[ -n "$paths" ] || { echo "no Lovable-hosted assets referenced in $SRC"; exit 0; }
+# References come from two places: the code, and the database (blog posts and
+# the like often link files that appear nowhere in the repo).
+EXT='jpe?g|png|gif|webp|avif|svg|ico|pdf|mp4|webm|mov|mp3|wav|apk|zip|json|txt|csv|woff2?'
+scan() {
+  grep -hoE '/__l5e/assets-v1/[A-Za-z0-9._%/-]+' || true
+}
+scan_spaced() {  # file names with spaces in them, recognised by their ending
+  grep -hoiE "/__l5e/assets-v1/[A-Za-z0-9-]+/[A-Za-z0-9._% -]+\\.($EXT)" || true
+}
+from_code=$(grep -rhE '/__l5e/assets-v1/' "$SRC" --exclude-dir=node_modules --exclude-dir=.git --exclude-dir=.output --exclude-dir=dist 2>/dev/null || true)
+from_db=""
+if docker inspect "$APP-db-1" >/dev/null 2>&1; then
+  from_db=$(docker exec "$APP-db-1" pg_dump -U supabase_admin -d postgres --data-only --schema=public 2>/dev/null | grep -E '/__l5e/assets-v1/' || true)
+fi
+all=$(printf '%s\n%s\n' "$from_code" "$from_db")
+paths=$( { printf '%s\n' "$all" | scan; printf '%s\n' "$all" | scan_spaced; } | sort -u \
+  | awk '{ a[NR]=$0 } END { for (i=1;i<=NR;i++) { keep=1; for (j=1;j<=NR;j++) if (j!=i && index(a[j], a[i] " ")==1) keep=0; if (keep) print a[i] } }')
+[ -n "$paths" ] || { echo "no Lovable-hosted assets referenced in $SRC or the database"; exit 0; }
 
-ok=0; have=0; failed=0
+ok=0; have=0; failed=0; gone=0
 while IFS= read -r p; do
   case "$p" in *..*) continue ;; esac
   dest="$OUT$p"
   if [ -s "$dest" ]; then have=$((have + 1)); continue; fi
   mkdir -p "$(dirname "$dest")"
-  if curl -fsSL "${VIA[@]}" --max-time 300 -o "$dest.part" "$ORIGIN$p" && [ -s "$dest.part" ]; then
+  code=$(curl -sSL "${VIA[@]}" --max-time 300 -o "$dest.part" -w '%{http_code}' "$ORIGIN${p// /%20}" 2>/dev/null || true)
+  if [ "$code" = 200 ] && [ -s "$dest.part" ]; then
     mv "$dest.part" "$dest"; ok=$((ok + 1))
+  elif [ "$code" = 404 ]; then
+    # the old site does not have it either: the link was already broken there
+    rm -f "$dest.part"; echo "gone on the old site too  $p" >&2; gone=$((gone + 1))
   else
-    rm -f "$dest.part"; echo "FAILED  $p" >&2; failed=$((failed + 1))
+    rm -f "$dest.part"; echo "FAILED ($code)  $p" >&2; failed=$((failed + 1))
   fi
 done <<< "$paths"
 
-echo "assets for $APP: $ok downloaded, $have already here, $failed failed ($(du -sh "$OUT" | cut -f1) in $OUT)"
+echo "assets for $APP: $ok downloaded, $have already here, $gone already missing on the old site, $failed failed ($(du -sh "$OUT" | cut -f1) in $OUT)"
 [ "$failed" -eq 0 ]
