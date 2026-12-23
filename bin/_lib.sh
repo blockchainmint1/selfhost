@@ -59,6 +59,12 @@ write_site() {
     for d in $ALSO; do [[ "$d" =~ ^[A-Za-z0-9.-]+$ ]] || die "bad name '$d' in ALSO_SERVE_DOMAINS"; done
     echo "$DOMAIN$(for d in $ALSO; do printf ', %s' "$d"; done) {"
     echo "	encode zstd gzip"
+    # Visitors must not be able to name their own address. Apps written for Lovable
+    # trust these headers (there, Cloudflare set them); here only this proxy's own
+    # X-Forwarded-For says where a request came from, so drop whatever arrives.
+    for h in CF-Connecting-IP CF-Connecting-IPv6 True-Client-IP X-Real-IP X-Client-IP Fly-Client-IP Fastly-Client-IP X-Cluster-Client-IP; do
+      echo "	request_header -$h"
+    done
     if ! grep -qE '^SITE_ONLY=true$' "$(app_dir "$APP")/.env"; then
       echo "	handle_path /auth/v1/* {"
       echo "		reverse_proxy $APP-auth:9999"
