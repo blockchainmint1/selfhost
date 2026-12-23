@@ -60,11 +60,13 @@ write_site() {
     echo "$DOMAIN$(for d in $ALSO; do printf ', %s' "$d"; done) {"
     echo "	encode zstd gzip"
     # Visitors must not be able to name their own address. Apps written for Lovable
-    # trust these headers (there, Cloudflare set them); here only this proxy's own
-    # X-Forwarded-For says where a request came from, so drop whatever arrives.
-    for h in CF-Connecting-IP CF-Connecting-IPv6 True-Client-IP X-Real-IP X-Client-IP Fly-Client-IP Fastly-Client-IP X-Cluster-Client-IP; do
+    # trust these headers (there, Cloudflare set them). Drop whatever arrives, then
+    # put the real peer address in the one Cloudflare header, so limits per visitor
+    # keep working. X-Forwarded-For is likewise this proxy's own.
+    for h in CF-Connecting-IPv6 True-Client-IP X-Real-IP X-Client-IP Fly-Client-IP Fastly-Client-IP X-Cluster-Client-IP; do
       echo "	request_header -$h"
     done
+    echo "	request_header CF-Connecting-IP {remote_host}"
     if ! grep -qE '^SITE_ONLY=true$' "$(app_dir "$APP")/.env"; then
       echo "	handle_path /auth/v1/* {"
       echo "		reverse_proxy $APP-auth:9999"

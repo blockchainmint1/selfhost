@@ -275,6 +275,7 @@ schema file or working migrations are needed:
 bin/new-app myapp myapp.com --web ~/src/myapp
 bin/up myapp
 bin/restore myapp ~/myapp.backup --data          # structure, rows and members' sign-in accounts
+bin/restore myapp ~/fresh.backup --data --replace   # at cut-over: back up, empty, load the newer export
 bin/migrate myapp ~/src/myapp --mark-applied     # so only future migrations are ever applied
 ```
 

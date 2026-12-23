@@ -13,6 +13,18 @@
 # file (any file name), after bin/migrate has created the structure. Members'
 # sign-in accounts come across too, if the app has none yet.
 #
+#   bin/restore <app> <file> --data --replace
+#
+# for the final copy at cut-over, when the app already holds an earlier copy:
+# takes a backup, empties the app's tables and sign-in accounts, then loads the
+# export as above. Everyone is signed out. Stored files are not touched.
+#
+#   bin/restore <app> <file> --rules
+#
+# re-creates only the rules the app attached to the sign-in accounts table and
+# to stored files (they live outside the app's own tables, so the structure
+# export does not carry them). --data does this too. Safe to repeat.
+#
 #   bin/restore <app> <file> --permissions
 #
 # re-applies only the export's permissions (who may read or write each table and
@@ -21,7 +33,11 @@ source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
 FILE="${2:-}"; [ -f "$FILE" ] || die "usage: bin/restore <app> <file>"
 
-if [ "${3:-}" = "--data" ] || [ "${3:-}" = "--permissions" ]; then
+REPLACE=0
+if [ "${4:-}" = "--replace" ]; then [ "${3:-}" = "--data" ] || die "--replace goes with --data"; REPLACE=1
+elif [ -n "${4:-}" ]; then die "unknown option ${4}"; fi
+
+if [ "${3:-}" = "--data" ] || [ "${3:-}" = "--permissions" ] || [ "${3:-}" = "--rules" ]; then
   # Rows only, for the app's own tables (the public schema), into a database whose
   # structure bin/migrate has already created. This is the mode for a Lovable
   # "Export database" file: members' sign-in accounts and the app's rows, nothing else.
@@ -70,10 +86,60 @@ if [ "${3:-}" = "--data" ] || [ "${3:-}" = "--permissions" ]; then
     grep -E 'error' "$TMP/err" | grep -v 'errors ignored' | head -5 >&2 || true
     echo "permissions applied: $(wc -l < "$TMP/acl.list") entries$([ -z "$made" ] || echo " (ignored roles that only exist on the old host:$made)")"
   }
+  # Re-create what the app attached to tables it does not own: triggers on the
+  # sign-in accounts table (e.g. "make a profile for each new account") and access
+  # rules on stored files. A public-schema structure export leaves these out.
+  rules() {
+    local PG=(-U supabase_admin -d postgres --no-owner) n line name drop=""
+    if ! dc "$APP" exec -T db pg_restore -l < "$FILE" > "$TMP/all.list" 2> "$TMP/err"; then
+      NEWER=1
+      docker run --rm -i postgres:18 pg_restore -l < "$FILE" > "$TMP/all.list" || die "cannot read the export"
+    fi
+    grep -E '^[0-9]+; [0-9]+ [0-9]+ (TRIGGER auth users|POLICY storage objects) ' "$TMP/all.list" > "$TMP/rules.list" || true
+    n=$(wc -l < "$TMP/rules.list")
+    [ "$n" != "0" ] || { echo "rules on sign-in accounts and stored files: none in the export"; return 0; }
+    # drop same-named ones first so this can be repeated (the last word of each line is the owner)
+    while IFS= read -r line; do
+      name=$(echo "$line" | sed -E 's/^[0-9]+; [0-9]+ [0-9]+ (TRIGGER auth users|POLICY storage objects) (.*) [^ ]+$/\2/' | sed 's/"/""/g')
+      case "$line" in
+        *" TRIGGER auth users "*)     drop="$drop drop trigger if exists \"$name\" on auth.users;" ;;
+        *" POLICY storage objects "*) drop="$drop drop policy if exists \"$name\" on storage.objects;" ;;
+      esac
+    done < "$TMP/rules.list"
+    db_psql "$APP" -qc "set client_min_messages=warning; $drop" >/dev/null
+    if [ -n "${NEWER:-}" ]; then
+      docker run --rm --network "${APP}_internal" -e PGPASSWORD="$PW" -v "$FILE:/r.dump:ro" -v "$TMP/rules.list:/rules.list:ro" \
+        postgres:18 pg_restore -h db "${PG[@]}" -L /rules.list /r.dump 2> "$TMP/err" || true
+    else
+      docker compose -p "$APP" cp "$FILE" db:/tmp/restore.dump >/dev/null 2>&1
+      dc "$APP" exec -T db sh -c 'cat > /tmp/rules.list' < "$TMP/rules.list"
+      dc "$APP" exec -T db pg_restore "${PG[@]}" -L /tmp/rules.list /tmp/restore.dump 2> "$TMP/err" || true
+      dc "$APP" exec -T db rm -f /tmp/restore.dump /tmp/rules.list
+    fi
+    grep -E 'error' "$TMP/err" | grep -v 'errors ignored' | head -5 >&2 || true
+    echo "rules on sign-in accounts: $(db_psql "$APP" -Atc "select count(*) from pg_trigger where tgrelid='auth.users'::regclass and not tgisinternal"), on stored files: $(db_psql "$APP" -Atc "select count(*) from pg_policies where schemaname='storage' and tablename='objects'") (the export has $n)"
+  }
+  if [ "${3:-}" = "--rules" ]; then rules; exit 0; fi
   if [ "${3:-}" = "--permissions" ]; then
     perms; db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null; exit 0
   fi
 
+  if [ "$REPLACE" = "1" ]; then
+    [ "$(db_psql "$APP" -Atc "select count(*) from pg_tables where schemaname='public'")" != "0" ] || die "nothing to replace: this app has no tables yet (leave out --replace)"
+    echo "backing up what is here now"
+    "$ROOT/bin/backup" "$APP" || die "backup failed; nothing was changed"
+    echo "emptying the app's tables and sign-in accounts"
+    db_psql "$APP" -q >/dev/null <<'SQL' || die "could not empty the tables; nothing was loaded (the backup above is intact)"
+set client_min_messages = warning;
+begin;
+do $$ declare t text; begin
+  select string_agg(format('%I.%I', schemaname, tablename), ', ') into t from pg_tables where schemaname = 'public';
+  if t is not null then execute 'truncate table ' || t || ' cascade'; end if;
+end $$;
+truncate table auth.users cascade;
+commit;
+SQL
+  fi
   ARGS=(-U supabase_admin -d postgres --data-only --disable-triggers --no-owner)
   # members' sign-in accounts first, so rows that belong to them have an owner
   if [ "$(db_psql "$APP" -Atc "select count(*) from auth.users")" = "0" ]; then
@@ -94,6 +160,9 @@ if [ "${3:-}" = "--data" ] || [ "${3:-}" = "--permissions" ]; then
   else
     load --schema=public
   fi
+  rules
+  orphans=$(db_psql "$APP" -Atc "select case when to_regclass('public.profiles') is null then -1 else (select count(*) from auth.users u where not exists (select 1 from public.profiles p where p.id = u.id)) end" 2>/dev/null || echo -1)
+  [ "$orphans" -le 0 ] 2>/dev/null || echo "note: $orphans sign-in accounts have no row in profiles"
   db_psql "$APP" -qc "notify pgrst, 'reload schema'" >/dev/null
   [ -z "${STRUCTURE:-}" ] || echo "structure came from the export. Now run: bin/migrate $APP <checkout> --mark-applied"
   echo "sign-in accounts: $(db_psql "$APP" -Atc "select count(*) from auth.users")"
