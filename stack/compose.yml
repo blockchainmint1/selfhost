@@ -75,13 +75,15 @@ services:
       GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
       GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED: ${ENABLE_ANONYMOUS_USERS}
       GOTRUE_MAILER_AUTOCONFIRM: ${ENABLE_EMAIL_AUTOCONFIRM}
+      # digits in an emailed sign-in code (6 to 10); set OTP_LENGTH in the app's .env to change it
+      GOTRUE_MAILER_OTP_LENGTH: ${OTP_LENGTH:-6}
       GOTRUE_SMTP_ADMIN_EMAIL: ${SMTP_ADMIN_EMAIL}
       GOTRUE_SMTP_HOST: ${SMTP_HOST}
       GOTRUE_SMTP_PORT: ${SMTP_PORT}
       GOTRUE_SMTP_USER: ${SMTP_USER}
       GOTRUE_SMTP_PASS: ${SMTP_PASS}
       GOTRUE_SMTP_SENDER_NAME: ${SMTP_SENDER_NAME}
-      # sign-in email that shows the 6-digit code as well as the link (set by bin/mail)
+      # sign-in email that shows the sign-in code as well as the link (set by bin/mail)
       GOTRUE_MAILER_TEMPLATES_MAGIC_LINK: ${MAIL_TEMPLATE_URL:-}
       GOTRUE_MAILER_TEMPLATES_CONFIRMATION: ${MAIL_TEMPLATE_URL:-}
       GOTRUE_MAILER_SUBJECTS_MAGIC_LINK: ${MAIL_SUBJECT:-Your sign-in code}
