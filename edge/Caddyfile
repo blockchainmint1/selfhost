@@ -1,3 +1,12 @@
+# Apps look rows up by long lists of ids, which makes long request addresses.
+# The default ceiling is low enough that such a lookup is refused (431) on its
+# way to the app's own database API, so raise it for every site.
+{
+	servers {
+		max_header_size 256KB
+	}
+}
+
 # Caddy gets and renews HTTPS certificates for every domain below on its own.
 # One file per app, written by bin/new-app.
 import sites/*.caddy
