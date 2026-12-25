@@ -241,6 +241,12 @@ Manager): without it, existing logins and API keys stop working after a rebuild.
 | Logs | `docker compose --env-file apps/<app>/.env -f stack/compose.yml logs -f` |
 | Stop an app (data kept) | `docker compose --env-file apps/<app>/.env -f stack/compose.yml down` |
 | Open a SQL prompt | `docker compose --env-file apps/<app>/.env -f stack/compose.yml exec db psql -U supabase_admin -d postgres` |
+| Which commit an app runs | `docker compose --env-file apps/<app>/.env -f stack/compose.yml exec -T web printenv BUILD_ID` |
+
+`bin/up` stamps the image with the checkout's commit (`BUILD_ID`, also the image label
+`org.opencontainers.image.revision`; `-dirty` is appended when tracked files differ from the
+commit). An app that reads `BUILD_ID` at build time shows it as its build marker, so a release
+can be checked against the commit that was reviewed.
 
 Email sign-ups are auto-confirmed until SMTP is configured in the app's `.env`
 (`SMTP_*`, then set `ENABLE_EMAIL_AUTOCONFIRM=false` and run `bin/up <app>`).

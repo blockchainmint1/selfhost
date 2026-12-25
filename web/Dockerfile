@@ -15,6 +15,12 @@ ENV VITE_SUPABASE_URL=$VITE_SUPABASE_URL \
     SUPABASE_URL=$VITE_SUPABASE_URL \
     SUPABASE_PUBLISHABLE_KEY=$VITE_SUPABASE_PUBLISHABLE_KEY
 
+# The commit this image is built from. bin/up passes it from the checkout; an app
+# that reads BUILD_ID at build time serves it as its build marker, so anyone can
+# check which commit a site runs. Empty when the checkout is not a git repository.
+ARG BUILD_ID
+ENV BUILD_ID=$BUILD_ID
+
 # Lovable's build config targets Cloudflare by default; this switches it to Node.
 # "vite build" is called directly so mobile-only post-build steps are skipped.
 ENV NITRO_PRESET=node-server
@@ -86,7 +92,9 @@ RUN bun /tmp/trust-proxy.mjs
 
 FROM node:22-slim
 WORKDIR /app
-ENV NODE_ENV=production
+ARG BUILD_ID
+ENV NODE_ENV=production BUILD_ID=$BUILD_ID
+LABEL org.opencontainers.image.revision=$BUILD_ID
 COPY --from=build /app/.output ./.output
 USER node
 EXPOSE 3000

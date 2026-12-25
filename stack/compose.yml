@@ -206,6 +206,7 @@ services:
         VITE_SUPABASE_URL: https://${DOMAIN}
         VITE_SUPABASE_PUBLISHABLE_KEY: ${ANON_KEY}
         VITE_SUPABASE_PROJECT_ID: ${APP}
+        BUILD_ID: ${BUILD_ID:-}
     env_file:
       # lowest priority first: alternative spellings, server-wide secrets, the app's own
       - ${ALIASES_ENV}
