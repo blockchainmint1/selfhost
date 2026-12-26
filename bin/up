@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
-# Start (or update) the proxy and one app's backend.   bin/up <app>
+# Start (or update) the proxy and one app's backend.   bin/up <app> [--build <commit>]
+# With --build, the app's checkout must be at exactly that commit (the one that was reviewed).
 source "$(dirname "$0")/_lib.sh"
 APP="${1:-}"; require_app "$APP"
+EXPECT=""
+if [ "${2:-}" = "--build" ]; then
+  EXPECT="${3:-}"; [[ "$EXPECT" =~ ^[0-9a-f]{40}$ ]] || die "usage: bin/up <app> [--build <full 40-character commit>]"
+elif [ -n "${2:-}" ]; then die "usage: bin/up <app> [--build <full 40-character commit>]"; fi
 
 write_site "$APP"
 docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
@@ -15,9 +20,12 @@ BUILD_ID=""
 if [[ ",$PROFILES," == *",web,"* ]]; then
   BUILD_ID=$(git -C "$APP_SRC" rev-parse HEAD 2>/dev/null || true)
   [[ "$BUILD_ID" =~ ^[0-9a-f]{40}$ ]] || die "$APP_SRC is not a git checkout; a web app is built only from a committed state"
+  [ -z "$EXPECT" ] || [ "$BUILD_ID" = "$EXPECT" ] || die "$APP_SRC is at $BUILD_ID, not the expected $EXPECT; check out the reviewed commit first"
   CHANGES=$(git -C "$APP_SRC" status --porcelain)
   [ -z "$CHANGES" ] || { echo "$CHANGES" | head -5 >&2; die "$APP_SRC has uncommitted or untracked changes (above); commit or remove them, then run bin/up again"; }
-  echo "build $BUILD_ID"
+  # What serves the site now, so the operator knows what a return would go back to.
+  PREVIOUS=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(dc "$APP" ps -q web 2>/dev/null)" 2>/dev/null || true)
+  echo "build $BUILD_ID${PREVIOUS:+ (replacing $PREVIOUS)}"
 fi
 export BUILD_ID
 dc "$APP" up -d --build --wait
@@ -26,7 +34,7 @@ if [ -n "$BUILD_ID" ]; then
   RUNNING=$(dc "$APP" exec -T web printenv BUILD_ID 2>/dev/null | tr -d '\r' || true)
   LABEL=$(docker inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$(dc "$APP" ps -q web)" 2>/dev/null || true)
   [ "$RUNNING" = "$BUILD_ID" ] && [ "$LABEL" = "$BUILD_ID" ] \
-    || die "the web container reports build '${RUNNING:-none}' and image label '${LABEL:-none}', expected $BUILD_ID; do not go on until you know what was built"
+    || die "the site is now served by a container that reports build '${RUNNING:-none}' with image label '${LABEL:-none}', not the expected $BUILD_ID${PREVIOUS:+ (the build before it was $PREVIOUS)}. Find out what was built; to go back, check out the previous commit and run bin/up again"
 fi
 EDGE=(docker compose -f "$ROOT/edge/compose.yml")
 "${EDGE[@]}" up -d
