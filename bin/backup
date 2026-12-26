@@ -18,6 +18,8 @@ fi
 fail=0
 for app in "${apps[@]}"; do
   require_app "$app"
+  # a site-only app has no database of its own: nothing to dump, and not a failure
+  if grep -qE '^SITE_ONLY=true$' "$(app_dir "$app")/.env"; then echo "skip    $app (site only, no database)"; continue; fi
   f="$OUT/$app-$STAMP.dump"
   if dc "$app" exec -T db pg_dump -U supabase_admin -d postgres -Fc > "$f.part" && [ -s "$f.part" ]; then
     mv "$f.part" "$f"; echo "db      $f ($(du -h "$f" | cut -f1))"
