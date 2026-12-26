@@ -8,8 +8,17 @@ if [ "${2:-}" = "--build" ]; then
   EXPECT="${3:-}"; [[ "$EXPECT" =~ ^[0-9a-f]{40}$ ]] || die "usage: bin/up <app> [--build <full 40-character commit>]"
 elif [ -n "${2:-}" ]; then die "usage: bin/up <app> [--build <full 40-character commit>]"; fi
 
-write_site "$APP"
-docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
+# One proxy per host, run from one toolkit directory. If it is already running from another
+# directory, stop before anything changes: bringing it up from here would recreate it with this
+# directory's site files, and every other app on the host would lose its route.
+EDGE=(docker compose -f "$ROOT/edge/compose.yml")
+PROXY=$("${EDGE[@]}" ps -q caddy 2>/dev/null || true)
+if [ -n "$PROXY" ]; then
+  FROM=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' "$PROXY" 2>/dev/null || true)
+  [ -z "$FROM" ] || [ "$(readlink -f "$FROM")" = "$(readlink -f "$ROOT/edge/compose.yml")" ] \
+    || die "the proxy is running from $FROM, not from this toolkit directory; run bin/up from there. A second copy of the toolkit must never take over the proxy"
+fi
+
 # An app with a web service is built from its checkout, and the image is stamped with the checkout's
 # commit so the site can say which build it serves. The checkout must be at a commit with nothing
 # uncommitted or untracked: a build from anything else cannot be tied to a reviewed commit, so the
@@ -28,6 +37,9 @@ if [[ ",$PROFILES," == *",web,"* ]]; then
   echo "build $BUILD_ID${PREVIOUS:+ (replacing $PREVIOUS)}"
 fi
 export BUILD_ID
+# Nothing has changed up to here: a refusal above leaves the edge rules and the network as they were.
+write_site "$APP"
+docker network inspect edge >/dev/null 2>&1 || docker network create edge >/dev/null
 dc "$APP" up -d --build --wait
 if [ -n "$BUILD_ID" ]; then
   # The container that came up must report the commit it was built from, in its environment and on its image.
@@ -36,7 +48,6 @@ if [ -n "$BUILD_ID" ]; then
   [ "$RUNNING" = "$BUILD_ID" ] && [ "$LABEL" = "$BUILD_ID" ] \
     || die "the site is now served by a container that reports build '${RUNNING:-none}' with image label '${LABEL:-none}', not the expected $BUILD_ID${PREVIOUS:+ (the build before it was $PREVIOUS)}. Find out what was built; to go back, check out the previous commit and run bin/up again"
 fi
-EDGE=(docker compose -f "$ROOT/edge/compose.yml")
 "${EDGE[@]}" up -d
 sleep 2
 # check the routes before applying them, so a typo cannot take the other apps down
